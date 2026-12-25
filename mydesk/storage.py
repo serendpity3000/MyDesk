@@ -1,6 +1,7 @@
 import os
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -27,7 +28,7 @@ SCHEMA_STATEMENTS = (
 
 
 class StorageError(Exception):
-    """A storage startup problem that MyDesk can show to the user."""
+    """A storage problem that MyDesk can show to the user."""
 
 
 def default_data_directory() -> Path:
@@ -77,3 +78,51 @@ def initialize_storage(data_directory: Path) -> Path:
         raise StorageError(f"MyDesk could not prepare storage at {data_directory}.\n\n{error}") from error
 
     return database_path
+
+
+@contextmanager
+def _memo_connection(database_path: Path) -> Iterator[sqlite3.Connection]:
+    try:
+        database_uri = f"{database_path.resolve().as_uri()}?mode=rw"
+        with closing(sqlite3.connect(database_uri, uri=True)) as connection, connection:
+            yield connection
+    except (OSError, sqlite3.Error) as error:
+        raise StorageError(f"MyDesk could not access the memo database.\n\n{error}") from error
+
+
+def list_text_memos(database_path: Path) -> list[tuple[int, str]]:
+    with _memo_connection(database_path) as connection:
+        return connection.execute(
+            "SELECT id, body FROM memos WHERE scheduled_at IS NULL ORDER BY id DESC"
+        ).fetchall()
+
+
+def _validate_memo_body(body: str) -> None:
+    if not body.strip():
+        raise ValueError("Enter some memo text before saving.")
+
+
+def create_text_memo(database_path: Path, body: str) -> int:
+    _validate_memo_body(body)
+    with _memo_connection(database_path) as connection:
+        cursor = connection.execute("INSERT INTO memos (body) VALUES (?)", (body,))
+        return cursor.lastrowid
+
+
+def update_text_memo(database_path: Path, memo_id: int, body: str) -> None:
+    _validate_memo_body(body)
+    with _memo_connection(database_path) as connection:
+        updated = connection.execute(
+            "UPDATE memos SET body = ? WHERE id = ? AND scheduled_at IS NULL", (body, memo_id)
+        )
+        if updated.rowcount == 0:
+            raise StorageError("This text memo is no longer available.")
+
+
+def delete_text_memo(database_path: Path, memo_id: int) -> None:
+    with _memo_connection(database_path) as connection:
+        deleted = connection.execute(
+            "DELETE FROM memos WHERE id = ? AND scheduled_at IS NULL", (memo_id,)
+        )
+        if deleted.rowcount == 0:
+            raise StorageError("This text memo is no longer available.")

@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QGridLayout,
@@ -10,12 +13,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .memos import MemoView
+
 
 MODULE_TITLES = ("Memos and Schedule", "Notebooks", "Documents", "Focus")
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, database_path: Path) -> None:
         super().__init__()
         self.setWindowTitle("MyDesk")
         self.resize(900, 580)
@@ -31,14 +36,16 @@ class MainWindow(QMainWindow):
 
         self.pages = QStackedWidget()
         self.pages.addWidget(self._make_desk())
+        self.memo_view = MemoView(database_path)
+        self.pages.addWidget(self.memo_view)
+        for title in MODULE_TITLES[1:]:
+            self.pages.addWidget(self._make_placeholder(title))
 
         for index, title in enumerate(("Desk", *MODULE_TITLES)):
             button = QPushButton(title)
             button.setCheckable(True)
             self.navigation_buttons.addButton(button, index)
             navigation_layout.addWidget(button)
-            if index:
-                self.pages.addWidget(self._make_placeholder(title))
 
         navigation_layout.addStretch()
         self.navigation_buttons.idClicked.connect(self._show_page)
@@ -88,6 +95,21 @@ class MainWindow(QMainWindow):
         return label
 
     def _show_page(self, index: int) -> None:
+        current_page = self.pages.currentWidget()
+        target_page = self.pages.widget(index)
+        if current_page is self.memo_view and target_page is not self.memo_view:
+            if not self.memo_view.discard_changes():
+                self.navigation_buttons.button(self.pages.currentIndex()).setChecked(True)
+                return
+
         self.pages.setCurrentIndex(index)
         self.navigation.setVisible(index != 0)
         self.navigation_buttons.button(index).setChecked(True)
+        if target_page is self.memo_view and current_page is not self.memo_view:
+            self.memo_view.refresh()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.memo_view.discard_changes():
+            event.ignore()
+            return
+        super().closeEvent(event)

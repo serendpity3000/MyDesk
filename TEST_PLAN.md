@@ -32,3 +32,21 @@
 | --- | --- | --- |
 | Clean offline Windows launch | Not Run | On a clean Windows x64 machine or VM without separate Python, Qt, or FFmpeg installations, disable networking, extract the feasibility ZIP, and rerun the PDF and audio checks as a standard user. |
 | Audible volume change | Not Run | Listen to the local track while changing the volume and confirm that its loudness changes. Also confirm that pause silences playback and resume continues the track. |
+
+## DEV-002A — Text Memo Management
+
+**Review status** Ready for project owner review.
+
+**Verified environment** Windows x64 with CPython 3.14.11 and PySide6 6.12.1. Tests used fresh temporary data directories and generated memo text.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Store, list, edit, and delete text memos (`MEM-01`) | Pass | The isolated Windows Qt widget test created and viewed two memos, edited one, and deleted the other after confirmation. The saved list and SQLite records reflected each operation. |
+| Reopen saved memos (`SYS-02`) | Pass | Saved a multiline memo in one Windows app process and reopened it in a second process using the same temporary database. The widget test also verified that a confirmed deletion remained in effect after reopening. |
+| Validate memo text (`SYS-03`) | Pass | The Windows widget test displayed the empty-input warning. Storage tests rejected empty, ASCII whitespace, and Unicode whitespace on create and edit, and preserved the previously saved body. |
+| Confirm or cancel deletion (`NFR-04`) | Pass | The Windows widget test canceled deletion and verified that the memo and its draft were preserved. Confirming deletion removed only the selected memo. |
+| Protect unsaved text (`NFR-04`) | Pass | The isolated Windows Qt widget test checked both Cancel and Discard when selecting another memo, creating a new memo, navigating away, and closing. Cancel preserved the draft and its context. Discard proceeded without saving the draft. |
+| Preserve workspace navigation | Pass | The Windows widget test opened the Memos and Schedule page from the Desk, switched to each of the other three modules, and returned to the memo page. Canceling a discard kept the memo page selected. |
+| Descending memo list and scheduled-row isolation | Pass | Storage tests verified stable IDs for identical memo bodies, listed text memos by newest ID, and left a seeded scheduled row out of the text list and intact after attempted text-memo updates or deletions. |
+| Storage and foundation regression tests | Pass | `python -m unittest discover -s tests -v` passed five memo tests and five foundation storage tests. |
+| Manual Windows desktop checks | Pass | Observed the discard prompt when selecting another memo, starting a new memo, navigating away, and closing. Cancel kept the displayed draft in all four cases. Created and edited test memos, checked the blank-input message, canceled and confirmed deletion, and visited all four workspace views. |

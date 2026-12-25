@@ -11,12 +11,12 @@ def main() -> int:
     app.setApplicationName("MyDesk")
 
     try:
-        initialize_storage(default_data_directory())
+        database_path = initialize_storage(default_data_directory())
     except StorageError as error:
         QMessageBox.critical(None, "MyDesk could not start", str(error))
         return 1
 
-    window = MainWindow()
+    window = MainWindow(database_path)
     window.show()
     return app.exec()
 
