@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+/.python/
+
+# Environment variables
+.env
+
+# Build
+build/
+dist/
+*.egg-info/
+
+# Local database
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+/.local-data/
+
+# IDE
+.vscode/
+.idea/

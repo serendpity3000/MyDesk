@@ -1,0 +1,1 @@
+"""MyDesk desktop application."""
