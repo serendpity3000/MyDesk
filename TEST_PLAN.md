@@ -50,3 +50,50 @@
 | Descending memo list and scheduled-row isolation | Pass | Storage tests verified stable IDs for identical memo bodies, listed text memos by newest ID, and left a seeded scheduled row out of the text list and intact after attempted text-memo updates or deletions. |
 | Storage and foundation regression tests | Pass | `python -m unittest discover -s tests -v` passed five memo tests and five foundation storage tests. |
 | Manual Windows desktop checks | Pass | Observed the discard prompt when selecting another memo, starting a new memo, navigating away, and closing. Cancel kept the displayed draft in all four cases. Created and edited test memos, checked the blank-input message, canceled and confirmed deletion, and visited all four workspace views. |
+
+## DEV-002B — Schedule Memo and Calendar Integration
+
+**Review status** Approved by the project owner after follow-up review.
+
+**Verified environment** Windows 10 22H2 x64 with CPython 3.14.11 and PySide6 6.12.1. Automated and live checks used temporary databases.
+
+### Automated verification
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schedule CRUD and local ISO storage (`MEM-02`, `SYS-02`) | Pass | Created, updated, and deleted schedule memos across database reopens. Checked the raw SQLite values for the local `YYYY-MM-DDTHH:MM:SS` format. |
+| Date filtering and calendar marks (`MEM-03`) | Pass | Checked chronological order, ties, midnight and leap-day boundaries, a move from December to January, and removal of the final schedule memo on a marked date. A date with a remaining memo stayed marked. |
+| Input validation and draft protection (`SYS-03`, `NFR-04`) | Pass | Rejected blank text, missing or offset-aware times, and impossible date and time entries. Verified that an impossible date edit restored the last accepted date and that a valid leap date was accepted. Canceling a calendar change preserved the selected date and time-only draft. |
+| Text memo and foundation regressions | Pass | The full `python -m unittest discover -s tests -v` run passed all 19 tests. A separate Windows Qt widget check replayed the DEV-002A workflows, including deletion confirmation and navigation. |
+| Windows process restart (`SYS-02`) | Pass | Saved a scheduled memo in one Windows app process. A second process using the same temporary database showed its text, date, time, and calendar mark. |
+
+### Manual Windows verification
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Calendar filtering and scheduling | Pass | Switched between December 28 and 29 and saw only the selected day's memos. Opened a saved memo and moved it to January 1 at 14:00. January 1 gained a mark, December 29 lost its mark, and December 28 remained marked. |
+| Discard and deletion prompts | Pass | Changed only the time and attempted a calendar date change. Cancel restored the previous date selection and kept the edited time. Canceling deletion preserved both the memo and date mark. Confirming deletion of the final memo cleared the mark. |
+| Validation and text memo regression | Pass | A blank schedule memo displayed the validation message. Entering text and saving created a scheduled entry for the selected date. The pre-existing plain-text memo remained available in the saved memo list. |
+
+**Known limits** The editor accepts times to the minute. The database stores local wall time at second precision, with no timezone offset or conversion. The Schedule option sets the memo type at creation. Saved scheduled memos can be rescheduled through the date and time fields.
+
+## DEV-002B-FIX — Memo input and record identity
+
+**Review status** Approved by the project owner after follow-up review.
+
+**Environment** Windows x64, CPython 3.14.11, PySide6 6.12.1. The relocated project used its local interpreter with the existing virtual environment's packages. All database checks used temporary directories.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| BUG-001 — Unsaved input (`NFR-04`) | Pass | Before the fix, closing with a focused time edit bypassed the prompt. After the fix, the regression test and native Windows Qt check showed the prompt. Cancel preserved the typed time, memo text, and open window. The Windows check also covered a focused date edit. |
+| BUG-002 — Invalid input (`SYS-03`) | Pass | Before the fix, Save used the previous date after typing February 30. The corrected editor warned about `2026-02-30` and `25:00`, kept the draft, and preserved the stored row. The test verified that the invalid date never reached the update function. Correcting the values allowed saving. |
+| BUG-003 — Stale records (`MEM-01`, `MEM-02`, `NFR-04`) | Pass | Both memo types reused IDs before the fix. With v2, identical replacements received new IDs. Stale edits and deletions reported that the original memo was no longer available. The replacement stayed intact. |
+| Schema v2 and repeat initialization (`SYS-02`) | Pass | Fresh databases used v2. A v1 fixture preserved all memo IDs, bodies, timestamps, notebook and document records, and unrelated table definitions. The verified backup matched v1. Reopening twice produced no additional backup. After deleting ID 12, the next memo received ID 13. |
+| Upgrade safeguards and rollback (`NFR-04`) | Pass | A missing confirmation, an open MyDesk window, and a simulated backup verification failure each blocked the upgrade. A forced failure after rebuilding the table restored the original v1 schema and records. A native Windows startup check confirmed the upgrade on a temporary v1 database. |
+| Full suite and Windows UI regressions | Pass | All 29 unittest cases passed. Native Windows Qt checks exercised the dialogs, date picker, calendar move, stale writes, and the DEV-002A text memo and navigation workflows. |
+
+**Known limits** The window check covers Qt windows titled MyDesk on the current Windows desktop. The user confirms that all other instances are closed before upgrading. The ID guarantee starts with schema v2. The editor displays minutes and preserves existing seconds on body-only edits.
+
+### Low-priority QA improvement
+
+The backup failure test in `tests/test_storage.py` simulates an error from the entire backup routine. Add cases that alter a temporary backup's rows or schema version before verification and exercise the integrity check with a damaged copy. Verify that each failure blocks migration and preserves the original v1 schema and records. The follow-up review checked row and version mismatches in memory.

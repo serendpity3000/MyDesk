@@ -87,3 +87,14 @@ class TextMemoTests(unittest.TestCase):
         with self.assertRaisesRegex(StorageError, "could not access the memo database"):
             create_text_memo(missing_path, "Unsaved")
         self.assertFalse(missing_path.exists())
+
+    def test_stale_text_id_cannot_change_or_delete_identical_replacement(self) -> None:
+        stale_id = create_text_memo(self.database_path, "Original")
+        delete_text_memo(self.database_path, stale_id)
+        replacement = create_text_memo(self.database_path, "Original")
+        self.assertNotEqual(replacement, stale_id)
+        with self.assertRaisesRegex(StorageError, "no longer available"):
+            update_text_memo(self.database_path, stale_id, "Stale edit")
+        with self.assertRaisesRegex(StorageError, "no longer available"):
+            delete_text_memo(self.database_path, stale_id)
+        self.assertEqual(list_text_memos(self.database_path), [(replacement, "Original")])

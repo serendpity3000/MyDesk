@@ -1,0 +1,207 @@
+# MyDesk system and UI design
+
+**Task** DESIGN-001  
+**Submission deadline** 2026-12-30  
+**Status** Architecture and stack approved. UI and technical details ready for owner review.
+
+MyDesk is a single-user Windows desktop application. The release prioritizes the 16 P0 requirements, offline operation, and reliable local saves. Windows 10 22H2 x64 is the first verification target because it matches the development machine. Qt also supports Windows 11 x64, which can be verified separately if a machine is available. [Approved requirements](REQUIREMENTS.md) · [Qt for Windows](https://doc.qt.io/qt-6.12/windows.html)
+
+## 1. Stack and module boundaries
+
+| Component | Choice and rationale |
+| --- | --- |
+| Desktop application | CPython 3.14 x64 and PySide6 6.12 with Qt Widgets. Qt supplies a main window, forms, a calendar, and keyboard-accessible controls. |
+| Storage | Python's `sqlite3` with parameterized SQL and transactions. The small schema can be maintained directly in SQL. |
+| Notebook editing | `QPlainTextEdit` for P0. `QTextEdit` supports the proposed P1 rich-text and image workflow. |
+| PDF reading | `QPdfDocument` validates and loads PDFs. `QPdfView` displays pages inside the application. |
+| Audio playback | `QMediaPlayer` and `QAudioOutput` handle local playback, pause, and volume. Qt's FFmpeg backend and required libraries travel with the bundle. |
+| Distribution and tests | Build a Windows x64 folder with PyInstaller `--onedir` and distribute it as a ZIP. Use `unittest` for Python logic and persistence and manual checks for Qt UI and packaged playback. |
+
+[Python on Windows](https://docs.python.org/3.14/using/windows.html) · [SQLite in Python](https://docs.python.org/3.14/library/sqlite3.html) · [Notebook editor](https://doc.qt.io/qt-6.12/qplaintextedit.html) · [Qt PDF viewer](https://doc.qt.io/qtforpython-6/PySide6/QtPdfWidgets/QPdfView.html) · [Qt Multimedia](https://doc.qt.io/qt-6/qtmultimedia-index.html) · [PyInstaller packaging](https://pyinstaller.org/en/stable/operating-mode.html)
+
+The main window hosts four feature views. Each feature owns its UI and workflows and calls shared storage functions where needed. The storage module opens the database, manages schema versions, and resolves local data paths. Views map validation and storage errors to useful messages. The focus timer is plain Python and can be tested without launching Qt.
+
+| Module | Responsibility and requirement coverage |
+| --- | --- |
+| Workspace | Open each feature from the desk and keep navigation available in feature views (`SYS-01`). Show focus completion even when the user is in another view. |
+| Memos and Schedule | Manage text and scheduled memos. Read calendar markers and the selected day's entries from the same memo records (`MEM-01`–`MEM-03`). |
+| Notebooks | Show individually named notebooks, manage their titles, and save or delete their content (`NOT-01`–`NOT-03`). |
+| Documents | Own import and removal workflows, categories, and the in-app PDF reader (`DOC-01`–`DOC-03`). |
+| Focus | Validate positive study and break durations, run the countdown, signal completion once, and let the user start the next session. Manage audio independently of the countdown (`FOC-01`–`FOC-04`). |
+| Shared storage | Serve saved records on startup, commit changes before reporting success, and give features a consistent way to handle read and write failures (`SYS-02`, `SYS-03`). |
+
+The focus module keeps its session state in memory while the application is open. A monotonic clock measures elapsed time, and a Qt timer refreshes the display. Pausing captures the remaining duration. Resuming continues from that duration. Reset restores the configured duration for the current phase.
+
+## 2. Preliminary wireframes
+
+The desk uses a warm neutral background and familiar cues such as paper notes, notebook spines, and a folder tab. Controls use readable text, visible keyboard focus, and standard Qt behavior. Color can reinforce selection or status, with text carrying the meaning. The feature area expands with the window, and lists and editors scroll as needed. Bracketed labels show controls. Example content is illustrative.
+
+### Main workspace
+
+```text
++----------------------------------------------------------------+
+| MyDesk                                                         |
+|                                                                |
+|  +------------------------+   +-----------------------------+  |
+|  | Memo pad and calendar  |   | Notebook shelf              |  |
+|  | [Memos and Schedule]   |   | [Notebooks]                 |  |
+|  +------------------------+   +-----------------------------+  |
+|                                                                |
+|  +------------------------+   +-----------------------------+  |
+|  | Document folder        |   | Desk timer                  |  |
+|  | [Documents]            |   | [Focus]                     |  |
+|  +------------------------+   +-----------------------------+  |
++----------------------------------------------------------------+
+```
+
+Each tile opens its feature. Inside a feature, the top bar links directly to the other views and back to the desk.
+
+### Memos and Schedule
+
+```text
++----------------------------------------------------------------+
+| [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
+|----------------------------------------------------------------|
+| [New memo]                         | [<] December 2026 [>]     |
+| Memos                              | [Month calendar]          |
+|   Review chapter 3                 |                           |
+|   Lab meeting, Dec 28 at 14:00     | December 28               |
+|                                    | [14:00  Lab meeting]      |
+|------------------------------------+---------------------------|
+| Memo [Lab meeting___________________________________________]  |
+| [x] Schedule    Date [Dec 28, 2026]    Time [14:00]            |
+| [Save] [Cancel] [Delete]                                       |
++----------------------------------------------------------------+
+```
+
+A scheduled memo marks its date in the calendar. Selecting that date shows its entries, and selecting an entry opens it in the same memo form. An unscheduled memo needs only text. Refresh the list, affected date markers, and selected day after a successful save or deletion.
+
+### Notebooks
+
+```text
++----------------------------------------------------------------+
+| [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
+|----------------------------------------------------------------|
+| [New notebook]            | Algorithms                         |
+|                           | [Rename] [Delete]                  |
+| [Algorithms]              | [Plain-text editor]                |
+| [Lecture notes]           |                                    |
+| [Project journal]         |                                    |
+|                           |                                    |
+|                           | Unsaved changes             [Save] |
++----------------------------------------------------------------+
+```
+
+Each named item has its own notebook cover or spine and a visible selected state. Switching notebooks, leaving the view, or closing the app with edits prompts for Save, Discard, or Cancel. A failed save keeps the draft open. Delete prompts for confirmation with the notebook title.
+
+### Documents
+
+```text
++----------------------------------------------------------------+
+| [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
+|----------------------------------------------------------------|
+| [Import PDF]             | Algorithms handout                  |
+| Category [All v]         | [Rename] [Change category] [Remove] |
+|--------------------------+-------------------------------------|
+| [Algorithms handout]     | [PDF page]                          |
+| [Course syllabus]        |                                     |
+|                          | [Previous]  Page 1 of 8  [Next]     |
++----------------------------------------------------------------+
+```
+
+Select a document to open it in place. During import, the file picker and validation messages distinguish an invalid PDF, a source read failure, and a MyDesk save failure. Prompt for a password when Qt PDF requires one and keep the supplied password in memory for that open operation. Items have one category, with Uncategorized as the default. Navigation controls stop at the first and last pages. [Qt PDF document API](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/QPdfDocument.html)
+
+### Focus
+
+```text
++----------------------------------------------------------------+
+| [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
+|----------------------------------------------------------------|
+|                     Study session                              |
+|                         24:52                                  |
+|              [Pause]             [Reset]                       |
+|                                                                |
+|         Study [25] min           Break [5] min                 |
+|                                                                |
+|         Track [Piano study v]     [Play]     Volume [----o--]  |
++----------------------------------------------------------------+
+```
+
+The timer's primary button shows Start, Pause, or Resume for its current state. Duration fields can be edited before starting or after reset. At completion, an app-level message offers Start break or Start study as appropriate. The timer remains usable if an audio file or output device is unavailable.
+
+## 3. Local storage and notebook evolution
+
+Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use the existing data directory. The app stores documents as managed files under `documents/` and structured records in `mydesk.sqlite3`.
+
+| P0 table | Fields |
+| --- | --- |
+| `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`. Store scheduled values as local `YYYY-MM-DDTHH:MM:SS` so calendar grouping matches the date entered. |
+| `notebooks` | `id`, `title`, `body` as SQLite text. |
+| `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
+
+Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
+
+### Schema v2 and memo identity
+
+Fresh databases start at version 2. SQLite assigns each new memo an ID above the highest committed ID since the upgrade. An edit or deletion from a window that still holds a removed memo's ID reports that the memo is no longer available. This protects both memo types even when the replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+
+For a v1 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+
+Under a SQLite write lock, MyDesk copies the committed database to a unique `mydesk-v1-*.sqlite3` file in the data folder. It reopens that backup, checks its integrity and version, and compares its schema and rows with the source. Only after verification does it rebuild `memos`, copying the original IDs, bodies, and timestamps. The table rebuild and version update commit together. Failure rolls back the transaction. Later v2 launches skip the migration and backup.
+
+The memo editor compares the visible date and time text with the saved values when checking for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm` before writing. A body-only edit preserves existing seconds. The date picker changes the draft date independently of the calendar's selected day.
+
+### P1 rich text and images
+
+1. Back up the database before the migration. In a single transaction, add `content_format` with default `plain` and update the schema version. Existing notebook bodies stay exactly as stored. Roll back if the migration fails.
+2. Load `plain` bodies with `QTextEdit.setPlainText()` so characters such as `<` and `&`, Unicode, and line breaks are treated as text. On the first saved formatting change or image insertion, save the editor's Qt HTML and set `content_format` to `html` in the same transaction. Reopen these notebooks with `setHtml()`. Support headings, lists, and basic formatting using Qt's documented HTML subset.
+3. For an inserted image, decode and copy the selected image into `notebook-images/` under the app data directory. Embed a reference to its generated ID and resolve that reference from the managed directory when reopening. Load only managed local image references. Place new image files before committing the HTML. If a save fails, retain the draft and the previous saved version. Delete only newly staged files that are known to be unreferenced and are no longer needed by the draft.
+4. Verify the migration with an existing plain notebook that contains Unicode, literal HTML-like text, and blank lines. Reopen it before and after adding a heading, a list, and an image. Move the original image and reopen again. Simulate a failed save and confirm that the last saved content and image references still open.
+
+[Qt rich-text editor](https://doc.qt.io/qt-6.12/qtextedit.html) · [Supported HTML subset](https://doc.qt.io/QT-6/richtext-html-subset.html) · [Qt document resources](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QTextDocument.html)
+
+## 4. PDF file and database error handling
+
+SQLite and the filesystem commit changes separately. Order the operations so an active document record always has a complete managed file at the point the app reports success. The Documents module owns this sequence. File operations apply only to generated paths resolved inside MyDesk's managed documents directory.
+
+**Import.** Copy the source to a uniquely named temporary file in `documents/`. Validate the copy with Qt PDF, close the validation handle, then rename it within the same directory to its generated final filename. Insert and commit the metadata only after the rename succeeds. On a copy, validation, or rename failure, report the error and clean up the temporary file where possible. If the database commit fails, check the record through a fresh connection before removing this operation's final copy. If the result is uncertain, preserve the file and tell the user to check the library before trying again. An interruption just before the insert can leave an unlisted copy. Preserve such files for inspection.
+
+**Rename or categorize.** Update only SQLite. On failure, keep showing the last saved values and let the user retry the edit.
+
+**Remove.** After the user confirms, commit `pending_delete = true`. Close the viewer and release its file handle before removing the managed file. Remove the database row once the file is deleted or confirmed absent. A locked file or failed final database write leaves a pending item with a Retry removal action. Retry pending removals on startup using the recorded confirmation. The same steps work if the app was interrupted after deleting the file and before removing the row.
+
+**Open a missing file.** Show that the stored copy is missing or unreadable and keep the record visible for review or confirmed removal. When the data directory or database is inaccessible, report the failure and avoid presenting an empty library as a successful read.
+
+Verification cases cover a bad PDF, a copy or metadata write failure, canceled deletion, a Windows file lock, reopening a copy after moving the source file, and interruption after either the import rename or the pending-delete commit. The expected outcome in each case is understandable status, preservation of existing data, and a consistent result after retry or restart (`DOC-01`–`DOC-03`, `SYS-02`, `SYS-03`, `NFR-01`, `NFR-04`).
+
+## 5. Dependency versions and release build
+
+- Start feasibility testing with standard CPython **3.14 x64**, **PySide6 6.12.1**, and **PyInstaller 6.22.3** in a fresh project virtual environment. The existing Windows launcher lists Python 3.10, so selecting a supported interpreter is part of the later setup task. Record the exact 3.14 patch version used. [Python release status](https://www.python.org/downloads/) · [PySide6 6.12.1](https://pypi.org/project/PySide6/6.12.1/) · [PyInstaller 6.22.3](https://pypi.org/project/pyinstaller/6.22.3/)
+- After the feasibility test passes, capture exact versions of direct and transitive packages from that clean environment in one version-controlled Windows x64 requirements file. Include PyInstaller and its hook package as build dependencies. Record the Python patch, architecture, Windows build, and packaging command or spec alongside the build instructions. Use the file to recreate release environments.
+- Use the SQLite library supplied by CPython and the Qt libraries and media plugin compatible with the pinned PySide6 wheels. Verify that the bundle contains the Windows Qt platform plugin, Qt PDF, and the media backend and FFmpeg DLLs it needs. Use the resulting ZIP to verify offline startup and playback. [Qt media deployment](https://doc.qt.io/qt-6/qtmultimedia-index.html) · [PyInstaller options](https://pyinstaller.org/en/stable/usage.html)
+- Treat an upgrade as a deliberate change. Rebuild in a fresh environment and rerun the feasibility checks and persistence regression tests before updating the pins. Preserve the previous tested pins until the replacement passes. For distribution, record bundled components and recordings and satisfy the applicable notices and source-availability terms. Use original or appropriately licensed tracks. [Qt distribution obligations](https://www.qt.io/development/open-source-lgpl-obligations)
+
+## 6. Windows feasibility test
+
+After authorization, make a disposable Qt Widgets window with a PDF viewer and audio controls. Use a small two-page PDF with visibly different pages, an invalid file with a `.pdf` extension, and a short original or authorized local track in the intended release format. The test window uses those bundled fixtures and stays separate from production code and user data.
+
+Run the PDF and audio checks from source first. From the prototype directory, a candidate packaging command is shown below. Resolve fixture paths relative to the bundled script so the launch directory does not determine where assets are found. [PyInstaller usage](https://pyinstaller.org/en/stable/usage.html) · [Bundled resource paths](https://pyinstaller.org/en/stable/runtime-information.html)
+
+```powershell
+python -m PyInstaller --onedir --windowed --name MyDeskFeasibility --add-data "fixtures:fixtures" feasibility.py
+```
+
+| Check | Pass criterion | Status |
+| --- | --- | --- |
+| Qt PDF (`DOC-01`, `DOC-03`) | Open the valid file and see distinct pages when going forward and back. Opening the invalid fixture shows an understandable error, and the valid file can still be opened afterward. | Not Run |
+| Qt Multimedia (`FOC-04`) | Hear the local track, pause and resume it, and hear a clear volume change. The test window remains responsive throughout. | Not Run |
+| PyInstaller (`NFR-06`) | ZIP the entire output folder and extract it to a path with spaces on a clean Windows x64 machine or VM. As a standard user with networking disabled and no Python, Qt, or FFmpeg installed separately, launch the executable and pass both checks above. | Not Run |
+
+Record the Windows edition and build, Python and package versions, command, test results, and any missing plugin or DLL. A clean offline run confirms the candidate bundle is suitable for development. If a check fails, capture the error, fix the packaging or integration issue, and rerun the affected check before finalizing the dependency pins. Use `TEST_PLAN.md` to track evidence once that file exists.
+
+## 7. Implementation and release order
+
+1. Verify PDF, audio, and packaging on Windows. Identify release tracks and confirm redistribution rights early.
+2. Build the workspace and storage. Implement memos and notebooks, then verify calendar updates, input errors, deletion confirmation, and persistence after restart.
+3. Complete the Documents and Focus views. Test PDF failures and retry behavior, and test timer transitions with a controlled clock. Test playback independently from the timer.
+4. Aim to reserve December 29–30 for the offline release candidate, P0 regression checks, and submission. Measure routine actions against the one-second target on the development machine, observe another student using the core workflows, and verify the extract-and-launch instructions. Consider P1 work once P0 is stable and time permits.
