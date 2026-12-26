@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .memos import MemoView
+from .notebooks import NotebookView
 
 
 MODULE_TITLES = ("Memos and Schedule", "Notebooks", "Documents", "Focus")
@@ -38,7 +39,9 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._make_desk())
         self.memo_view = MemoView(database_path)
         self.pages.addWidget(self.memo_view)
-        for title in MODULE_TITLES[1:]:
+        self.notebook_view = NotebookView(database_path)
+        self.pages.addWidget(self.notebook_view)
+        for title in MODULE_TITLES[2:]:
             self.pages.addWidget(self._make_placeholder(title))
 
         for index, title in enumerate(("Desk", *MODULE_TITLES)):
@@ -94,22 +97,29 @@ class MainWindow(QMainWindow):
         label.setFont(font)
         return label
 
+    def _can_leave_page(self) -> bool:
+        current = self.pages.currentWidget()
+        if current is self.memo_view:
+            return self.memo_view.discard_changes()
+        if current is self.notebook_view:
+            return self.notebook_view.can_leave()
+        return True
+
     def _show_page(self, index: int) -> None:
         current_page = self.pages.currentWidget()
         target_page = self.pages.widget(index)
-        if current_page is self.memo_view and target_page is not self.memo_view:
-            if not self.memo_view.discard_changes():
-                self.navigation_buttons.button(self.pages.currentIndex()).setChecked(True)
-                return
+        if current_page is not target_page and not self._can_leave_page():
+            self.navigation_buttons.button(self.pages.currentIndex()).setChecked(True)
+            return
 
         self.pages.setCurrentIndex(index)
         self.navigation.setVisible(index != 0)
         self.navigation_buttons.button(index).setChecked(True)
-        if target_page is self.memo_view and current_page is not self.memo_view:
-            self.memo_view.refresh()
+        if current_page is not target_page and target_page in (self.memo_view, self.notebook_view):
+            target_page.refresh()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self.memo_view.discard_changes():
+        if not self._can_leave_page():
             event.ignore()
             return
         super().closeEvent(event)

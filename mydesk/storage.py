@@ -8,19 +8,20 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MEMOS_SCHEMA = """CREATE TABLE memos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL,
     scheduled_at TEXT
 )"""
+NOTEBOOKS_SCHEMA = """CREATE TABLE notebooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT ''
+)"""
 SCHEMA_STATEMENTS = (
     MEMOS_SCHEMA,
-    """CREATE TABLE notebooks (
-        id INTEGER PRIMARY KEY,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL DEFAULT ''
-    )""",
+    NOTEBOOKS_SCHEMA,
     """CREATE TABLE documents (
         id INTEGER PRIMARY KEY,
         title TEXT NOT NULL,
@@ -50,7 +51,7 @@ def _check_schema(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise StorageError("This database needs a newer version of MyDesk.")
-    if version in (1, SCHEMA_VERSION):
+    if version in (1, 2, SCHEMA_VERSION):
         return version
 
     existing_object = connection.execute(
@@ -61,10 +62,10 @@ def _check_schema(connection: sqlite3.Connection) -> int:
     return version
 
 
-def _backup_v1(database_path: Path) -> None:
+def _backup_database(database_path: Path, version: int) -> None:
     # The writer holds a reserved lock. A separate reader can still copy the committed database.
     with tempfile.NamedTemporaryFile(
-        dir=database_path.parent, prefix="mydesk-v1-", suffix=".sqlite3", delete=False
+        dir=database_path.parent, prefix=f"mydesk-v{version}-", suffix=".sqlite3", delete=False
     ) as backup_file:
         backup_path = Path(backup_file.name)
 
@@ -75,10 +76,10 @@ def _backup_v1(database_path: Path) -> None:
         with closing(sqlite3.connect(backup_path)) as backup:
             if (
                 backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
-                or backup.execute("PRAGMA user_version").fetchone() != (1,)
+                or backup.execute("PRAGMA user_version").fetchone() != (version,)
                 or any(a != b for a, b in zip_longest(backup.iterdump(), source.iterdump()))
             ):
-                raise StorageError("MyDesk could not verify the version 1 database backup.")
+                raise StorageError(f"MyDesk could not verify the version {version} database backup.")
 
 
 def _migrate_memos(connection: sqlite3.Connection) -> None:
@@ -90,7 +91,16 @@ def _migrate_memos(connection: sqlite3.Connection) -> None:
     connection.execute("DROP TABLE memos_v1")
 
 
-def initialize_storage(data_directory: Path, *, allow_v1_upgrade: bool = False) -> Path:
+def _migrate_notebooks(connection: sqlite3.Connection) -> None:
+    connection.execute("ALTER TABLE notebooks RENAME TO notebooks_old")
+    connection.execute(NOTEBOOKS_SCHEMA)
+    connection.execute(
+        "INSERT INTO notebooks (id, title, body) SELECT id, title, body FROM notebooks_old"
+    )
+    connection.execute("DROP TABLE notebooks_old")
+
+
+def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
     try:
@@ -101,7 +111,7 @@ def initialize_storage(data_directory: Path, *, allow_v1_upgrade: bool = False) 
             if version == SCHEMA_VERSION:
                 documents_directory.mkdir(exist_ok=True)
                 return database_path
-            if version == 1 and not allow_v1_upgrade:
+            if version in (1, 2) and not allow_upgrade:
                 raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
 
         documents_directory.mkdir(parents=True, exist_ok=True)
@@ -113,11 +123,13 @@ def initialize_storage(data_directory: Path, *, allow_v1_upgrade: bool = False) 
                 if version == 0:
                     for statement in SCHEMA_STATEMENTS:
                         connection.execute(statement)
-                elif version == 1:
-                    if not allow_v1_upgrade:
+                elif version in (1, 2):
+                    if not allow_upgrade:
                         raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
-                    _backup_v1(database_path)
-                    _migrate_memos(connection)
+                    _backup_database(database_path, version)
+                    if version == 1:
+                        _migrate_memos(connection)
+                    _migrate_notebooks(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -127,17 +139,17 @@ def initialize_storage(data_directory: Path, *, allow_v1_upgrade: bool = False) 
 
 
 @contextmanager
-def _memo_connection(database_path: Path) -> Iterator[sqlite3.Connection]:
+def _data_connection(database_path: Path, resource: str) -> Iterator[sqlite3.Connection]:
     try:
         database_uri = f"{database_path.resolve().as_uri()}?mode=rw"
         with closing(sqlite3.connect(database_uri, uri=True)) as connection, connection:
             yield connection
     except (OSError, sqlite3.Error) as error:
-        raise StorageError(f"MyDesk could not access the memo database.\n\n{error}") from error
+        raise StorageError(f"MyDesk could not access the {resource} database.\n\n{error}") from error
 
 
 def list_text_memos(database_path: Path) -> list[tuple[int, str]]:
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         return connection.execute(
             "SELECT id, body FROM memos WHERE scheduled_at IS NULL ORDER BY id DESC"
         ).fetchall()
@@ -150,14 +162,14 @@ def _validate_memo_body(body: str) -> None:
 
 def create_text_memo(database_path: Path, body: str) -> int:
     _validate_memo_body(body)
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         cursor = connection.execute("INSERT INTO memos (body) VALUES (?)", (body,))
         return cursor.lastrowid
 
 
 def update_text_memo(database_path: Path, memo_id: int, body: str) -> None:
     _validate_memo_body(body)
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
             "UPDATE memos SET body = ? WHERE id = ? AND scheduled_at IS NULL", (body, memo_id)
         )
@@ -166,7 +178,7 @@ def update_text_memo(database_path: Path, memo_id: int, body: str) -> None:
 
 
 def delete_text_memo(database_path: Path, memo_id: int) -> None:
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         deleted = connection.execute(
             "DELETE FROM memos WHERE id = ? AND scheduled_at IS NULL", (memo_id,)
         )
@@ -180,7 +192,7 @@ def list_schedule_memos(
     """Return schedule memos between two inclusive local calendar dates."""
     start = first_day.isoformat()
     end = datetime.combine(last_day, time.max).isoformat()
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         rows = connection.execute(
             """SELECT id, body, scheduled_at FROM memos
                WHERE scheduled_at BETWEEN ? AND ?
@@ -205,7 +217,7 @@ def _local_schedule_time(scheduled_at: datetime) -> str:
 def create_schedule_memo(database_path: Path, body: str, scheduled_at: datetime) -> int:
     _validate_memo_body(body)
     local_time = _local_schedule_time(scheduled_at)
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         cursor = connection.execute(
             "INSERT INTO memos (body, scheduled_at) VALUES (?, ?)", (body, local_time)
         )
@@ -215,7 +227,7 @@ def create_schedule_memo(database_path: Path, body: str, scheduled_at: datetime)
 def update_schedule_memo(database_path: Path, memo_id: int, body: str, scheduled_at: datetime) -> None:
     _validate_memo_body(body)
     local_time = _local_schedule_time(scheduled_at)
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
             "UPDATE memos SET body = ?, scheduled_at = ? WHERE id = ? AND scheduled_at IS NOT NULL",
             (body, local_time, memo_id),
@@ -225,9 +237,64 @@ def update_schedule_memo(database_path: Path, memo_id: int, body: str, scheduled
 
 
 def delete_schedule_memo(database_path: Path, memo_id: int) -> None:
-    with _memo_connection(database_path) as connection:
+    with _data_connection(database_path, "memo") as connection:
         deleted = connection.execute(
             "DELETE FROM memos WHERE id = ? AND scheduled_at IS NOT NULL", (memo_id,)
         )
         if deleted.rowcount == 0:
             raise StorageError("This schedule memo is no longer available.")
+
+
+def list_notebooks(database_path: Path) -> list[tuple[int, str]]:
+    with _data_connection(database_path, "notebook") as connection:
+        return connection.execute("SELECT id, title FROM notebooks ORDER BY id DESC").fetchall()
+
+
+def load_notebook(database_path: Path, notebook_id: int) -> tuple[str, str]:
+    with _data_connection(database_path, "notebook") as connection:
+        row = connection.execute(
+            "SELECT title, body FROM notebooks WHERE id = ?", (notebook_id,)
+        ).fetchone()
+        if row is None:
+            raise StorageError("This notebook is no longer available.")
+        return row
+
+
+def _notebook_title(title: str) -> str:
+    title = title.strip()
+    if not title:
+        raise ValueError("Enter a notebook title.")
+    return title
+
+
+def create_notebook(database_path: Path, title: str) -> int:
+    with _data_connection(database_path, "notebook") as connection:
+        cursor = connection.execute(
+            "INSERT INTO notebooks (title) VALUES (?)", (_notebook_title(title),)
+        )
+        return cursor.lastrowid
+
+
+def rename_notebook(database_path: Path, notebook_id: int, title: str) -> None:
+    with _data_connection(database_path, "notebook") as connection:
+        updated = connection.execute(
+            "UPDATE notebooks SET title = ? WHERE id = ?", (_notebook_title(title), notebook_id)
+        )
+        if updated.rowcount == 0:
+            raise StorageError("This notebook is no longer available.")
+
+
+def save_notebook(database_path: Path, notebook_id: int, body: str) -> None:
+    with _data_connection(database_path, "notebook") as connection:
+        updated = connection.execute(
+            "UPDATE notebooks SET body = ? WHERE id = ?", (body, notebook_id)
+        )
+        if updated.rowcount == 0:
+            raise StorageError("This notebook is no longer available.")
+
+
+def delete_notebook(database_path: Path, notebook_id: int) -> None:
+    with _data_connection(database_path, "notebook") as connection:
+        deleted = connection.execute("DELETE FROM notebooks WHERE id = ?", (notebook_id,))
+        if deleted.rowcount == 0:
+            raise StorageError("This notebook is no longer available.")

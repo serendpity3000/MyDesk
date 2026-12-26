@@ -26,10 +26,12 @@ class StorageInitializationTests(unittest.TestCase):
             "documents": ["id", "title", "category", "relative_path", "pending_delete"],
         }
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(SCHEMA_VERSION, 2)
+            self.assertEqual(SCHEMA_VERSION, 3)
             self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             memo_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'memos'")
             self.assertIn("AUTOINCREMENT", memo_schema.fetchone()[0])
+            notebook_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'notebooks'")
+            self.assertIn("AUTOINCREMENT", notebook_schema.fetchone()[0])
             for table, columns in expected_columns.items():
                 with self.subTest(table=table):
                     schema = database.execute("SELECT name FROM pragma_table_info(?)", (table,))
@@ -108,12 +110,15 @@ class StorageInitializationTests(unittest.TestCase):
 
         self.assertEqual(self.data_directory.read_text(encoding="utf-8"), "existing file")
 
-    def _create_v1(self) -> None:
+    def _create_legacy_database(self, version: int) -> None:
         self.data_directory.mkdir()
         with closing(sqlite3.connect(self.database_path)) as database, database:
-            database.execute(
-                "CREATE TABLE memos (id INTEGER PRIMARY KEY, body TEXT NOT NULL, scheduled_at TEXT)"
-            )
+            if version == 1:
+                database.execute(
+                    "CREATE TABLE memos (id INTEGER PRIMARY KEY, body TEXT NOT NULL, scheduled_at TEXT)"
+                )
+            else:
+                database.execute(storage.MEMOS_SCHEMA)
             database.execute(
                 "CREATE TABLE notebooks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
                 "body TEXT NOT NULL DEFAULT '')"
@@ -130,8 +135,13 @@ class StorageInitializationTests(unittest.TestCase):
                 "INSERT INTO memos VALUES (12, ?, ?)", ("Study\n読書", "2026-12-31T23:59:45")
             )
             database.execute("INSERT INTO notebooks VALUES (7, 'Notes', 'Saved body')")
+            database.execute("INSERT INTO notebooks VALUES (15, 'Empty', '')")
             database.execute("INSERT INTO documents VALUES (8, 'PDF', 'Class', 'documents/a.pdf', 1)")
-            database.execute("PRAGMA user_version = 1")
+            if version == 2:
+                # Deleting a high ID leaves a counter that a v2 upgrade must preserve.
+                database.execute("INSERT INTO memos VALUES (42, 'Deleted', NULL)")
+                database.execute("DELETE FROM memos WHERE id = 42")
+            database.execute(f"PRAGMA user_version = {version}")
 
     def _snapshot(self, path: Path) -> tuple[int, list[str]]:
         with closing(sqlite3.connect(path)) as database:
@@ -139,7 +149,7 @@ class StorageInitializationTests(unittest.TestCase):
             return version, list(database.iterdump())
 
     def test_v1_requires_confirmation_before_backup_or_upgrade(self) -> None:
-        self._create_v1()
+        self._create_legacy_database(1)
         original = self.database_path.read_bytes()
         with self.assertRaises(UpgradeRequired):
             initialize_storage(self.data_directory)
@@ -147,31 +157,47 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertEqual(list(self.data_directory.glob("mydesk-v1-*.sqlite3")), [])
 
     def test_v1_upgrade_preserves_records_and_runs_once(self) -> None:
-        self._create_v1()
+        self._check_upgrade(1)
+
+    def test_v2_upgrade_preserves_records_and_runs_once(self) -> None:
+        self._check_upgrade(2)
+
+    def _check_upgrade(self, source_version: int) -> None:
+        self._create_legacy_database(source_version)
         original = self._snapshot(self.database_path)
-        initialize_storage(self.data_directory, allow_v1_upgrade=True)
-        backups = list(self.data_directory.glob("mydesk-v1-*.sqlite3"))
+        with self.assertRaises(UpgradeRequired):
+            initialize_storage(self.data_directory)
+        self.assertEqual(self._snapshot(self.database_path), original)
+        initialize_storage(self.data_directory, allow_upgrade=True)
+        backups = list(self.data_directory.glob("mydesk-v*.sqlite3"))
         self.assertEqual(len(backups), 1)
+        self.assertTrue(backups[0].name.startswith(f"mydesk-v{source_version}-"))
         self.assertEqual(self._snapshot(backups[0]), original)
         version, upgraded = self._snapshot(self.database_path)
-        self.assertEqual(version, 2)
-        # Only the memo table definition and SQLite's ID counter may differ.
+        self.assertEqual(version, 3)
+        # Compare every row and every schema definition outside the rebuilt tables.
+        rebuilt = ("CREATE TABLE notebooks ",)
+        if source_version == 1:
+            rebuilt += ("CREATE TABLE memos ",)
+
         def preserved_data(dump: list[str]) -> list[str]:
             return [
                 line for line in dump
-                if not line.startswith("CREATE TABLE memos ") and "sqlite_sequence" not in line
+                if not line.startswith(rebuilt) and "sqlite_sequence" not in line
             ]
 
         self.assertEqual(preserved_data(upgraded), preserved_data(original[1]))
         with closing(sqlite3.connect(self.database_path)) as database, database:
             database.execute("DELETE FROM memos WHERE id = 12")
+            database.execute("DELETE FROM notebooks WHERE id = 15")
         initialize_storage(self.data_directory)
-        initialize_storage(self.data_directory, allow_v1_upgrade=True)
-        self.assertEqual(list(self.data_directory.glob("mydesk-v1-*.sqlite3")), backups)
-        self.assertEqual(storage.create_text_memo(self.database_path, "New"), 13)
+        initialize_storage(self.data_directory, allow_upgrade=True)
+        self.assertEqual(list(self.data_directory.glob("mydesk-v*.sqlite3")), backups)
+        self.assertEqual(storage.create_text_memo(self.database_path, "New"), 13 if source_version == 1 else 43)
+        self.assertEqual(storage.create_notebook(self.database_path, "New"), 16)
 
     def test_failed_migration_rolls_back_schema_and_records(self) -> None:
-        self._create_v1()
+        self._create_legacy_database(1)
         original = self._snapshot(self.database_path)
         migrate = storage._migrate_memos
 
@@ -181,15 +207,37 @@ class StorageInitializationTests(unittest.TestCase):
 
         with patch.object(storage, "_migrate_memos", side_effect=fail_after_rebuild):
             with self.assertRaisesRegex(StorageError, "Simulated migration failure"):
-                initialize_storage(self.data_directory, allow_v1_upgrade=True)
+                initialize_storage(self.data_directory, allow_upgrade=True)
         self.assertEqual(self._snapshot(self.database_path), original)
         backup = next(self.data_directory.glob("mydesk-v1-*.sqlite3"))
         self.assertEqual(self._snapshot(backup), original)
 
-    def test_failed_backup_verification_blocks_migration(self) -> None:
-        self._create_v1()
+    def test_failure_in_second_v1_step_rolls_back_both_table_rebuilds(self) -> None:
+        self._create_legacy_database(1)
         original = self._snapshot(self.database_path)
-        with patch.object(storage, "_backup_v1", side_effect=StorageError("Backup verification failed")):
+        migrate = storage._migrate_notebooks
+
+        def fail_after_notebook_rebuild(connection: sqlite3.Connection) -> None:
+            migrate(connection)
+            for table in ("memos", "notebooks"):
+                schema = connection.execute(
+                    "SELECT sql FROM sqlite_schema WHERE name = ?", (table,)
+                ).fetchone()[0]
+                self.assertIn("AUTOINCREMENT", schema)
+            raise sqlite3.OperationalError("Notebook migration failed")
+
+        with patch.object(storage, "_migrate_notebooks", side_effect=fail_after_notebook_rebuild):
+            with self.assertRaisesRegex(StorageError, "Notebook migration failed"):
+                initialize_storage(self.data_directory, allow_upgrade=True)
+        self.assertEqual(self._snapshot(self.database_path), original)
+        backups = list(self.data_directory.glob("mydesk-v*.sqlite3"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(self._snapshot(backups[0]), original)
+
+    def test_failed_backup_verification_blocks_migration(self) -> None:
+        self._create_legacy_database(1)
+        original = self._snapshot(self.database_path)
+        with patch.object(storage, "_backup_database", side_effect=StorageError("Backup verification failed")):
             with self.assertRaisesRegex(StorageError, "Backup verification failed"):
-                initialize_storage(self.data_directory, allow_v1_upgrade=True)
+                initialize_storage(self.data_directory, allow_upgrade=True)
         self.assertEqual(self._snapshot(self.database_path), original)

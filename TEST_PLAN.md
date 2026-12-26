@@ -97,3 +97,22 @@
 ### Low-priority QA improvement
 
 The backup failure test in `tests/test_storage.py` simulates an error from the entire backup routine. Add cases that alter a temporary backup's rows or schema version before verification and exercise the integrity check with a damaged copy. Verify that each failure blocks migration and preserves the original v1 schema and records. The follow-up review checked row and version mismatches in memory.
+
+## DEV-003 — Notebook Management
+
+**Review status** Approved by the project owner.
+
+**Environment** Windows x64, CPython 3.14.11 with PySide6 6.12.1 from the project environment. All checks used temporary databases.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Notebook management and display (`NOT-01`, `NOT-03`) | Pass | Created two notebooks, renamed one, and opened each from the shelf. Inspected the rendered Windows view and verified that the selected item stayed highlighted while typing. Canceling deletion preserved the notebook and draft. Confirming removed the selected item. |
+| Content and persistence (`NOT-02`, `SYS-02`) | Pass | Saved a multiline body and reopened the renamed notebook in a second Windows process. Storage tests also covered Unicode, blank lines, literal markup, and saving an empty body. |
+| Validation (`SYS-03`) | Pass | Blank and whitespace-only titles were rejected on creation and rename. The Windows dialog prompted for a title. Empty content was accepted. |
+| Draft protection (`NFR-04`) | Pass | Cancel preserved the draft when switching notebooks, starting a new notebook, navigating away, and closing. A failed save blocked each transition. A SQLite trigger forced a write error in the Windows view. The draft stayed editable, and retrying after removing the trigger succeeded. |
+| Record identity (`NFR-04`) | Pass | A replacement with the same title and body received a new ID. Stale rename, save, and delete operations failed. The replacement stayed intact and the editor retained the unsaved draft after a stale save. |
+| Schema v3 and upgrades (`SYS-02`, `NFR-04`) | Pass | Fresh databases used v3. Both v1 and v2 upgrades preserved every memo, notebook, and document row. Each backup matched the original database. Reopening skipped the upgrade, and the v2 memo ID counter survived. Both Windows startup checks opened the migrated notebook. |
+| Transaction rollback (`NFR-04`) | Pass | Forced a failure after the second v1 rebuild and verified that both original table definitions, all rows, and version 1 were restored. The backup still matched the original. |
+| Regression suite | Pass | All 38 unittest cases passed, including the full text memo and calendar suite. The separate Windows memo widget check passed for CRUD, navigation, and unsaved changes. |
+
+**UI verification method** Inspected native Windows Qt window and dialog captures while exercising the controls with Qt test events. Direct desktop interaction was unavailable.

@@ -30,7 +30,7 @@ def _other_mydesk_window_open() -> bool:
 
 
 def _confirm_upgrade() -> bool:
-    # An idle v1 window can still hold a draft even when SQLite has no open connection.
+    # An idle older window can still hold a draft even when SQLite has no open connection.
     if _other_mydesk_window_open():
         raise StorageError("Close the other MyDesk window before upgrading the database.")
     answer = QMessageBox.question(
@@ -60,7 +60,7 @@ def main() -> int:
         except UpgradeRequired:
             if not _confirm_upgrade():
                 return 1
-            database_path = initialize_storage(data_directory, allow_v1_upgrade=True)
+            database_path = initialize_storage(data_directory, allow_upgrade=True)
     except StorageError as error:
         QMessageBox.critical(None, "MyDesk could not start", str(error))
         return 1

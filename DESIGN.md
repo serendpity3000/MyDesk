@@ -136,22 +136,31 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 | P0 table | Fields |
 | --- | --- |
 | `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`. Store scheduled values as local `YYYY-MM-DDTHH:MM:SS` so calendar grouping matches the date entered. |
-| `notebooks` | `id`, `title`, `body` as SQLite text. |
+| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body` as SQLite text. Trim titles and reject blank names. A new notebook starts with an empty body. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v2 and memo identity
+### Schema v3 and record identity
 
-Fresh databases start at version 2. SQLite assigns each new memo an ID above the highest committed ID since the upgrade. An edit or deletion from a window that still holds a removed memo's ID reports that the memo is no longer available. This protects both memo types even when the replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 3. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1 or v2 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
-Under a SQLite write lock, MyDesk copies the committed database to a unique `mydesk-v1-*.sqlite3` file in the data folder. It reopens that backup, checks its integrity and version, and compares its schema and rows with the source. Only after verification does it rebuild `memos`, copying the original IDs, bodies, and timestamps. The table rebuild and version update commit together. Failure rolls back the transaction. Later v2 launches skip the migration and backup.
+Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v1-*.sqlite3` or `mydesk-v2-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before rebuilding tables.
+
+- **v1 to v3** rebuilds `memos` first, preserving IDs, bodies, and timestamps, then rebuilds `notebooks` with the original IDs, titles, and bodies.
+- **v2 to v3** rebuilds only `notebooks` and retains the existing memo ID counter.
+
+All rebuilds and the version update commit in one transaction. A failure in either step rolls back the entire upgrade. Later v3 launches skip the migration and backup.
 
 The memo editor compares the visible date and time text with the saved values when checking for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm` before writing. A body-only edit preserves existing seconds. The date picker changes the draft date independently of the calendar's selected day.
 
-### P1 rich text and images
+### Notebook editing and future formats
+
+The notebook shelf loads IDs and titles. Selecting an item loads its body into a plain-text editor. Rename updates the title independently of the draft. Save writes the body and clears the unsaved indicator only after the write succeeds. Cancel or a failed save keeps the current notebook and its draft open.
+
+The following steps are planned for P1.
 
 1. Back up the database before the migration. In a single transaction, add `content_format` with default `plain` and update the schema version. Existing notebook bodies stay exactly as stored. Roll back if the migration fails.
 2. Load `plain` bodies with `QTextEdit.setPlainText()` so characters such as `<` and `&`, Unicode, and line breaks are treated as text. On the first saved formatting change or image insertion, save the editor's Qt HTML and set `content_format` to `html` in the same transaction. Reopen these notebooks with `setHtml()`. Support headings, lists, and basic formatting using Qt's documented HTML subset.
