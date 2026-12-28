@@ -1,3 +1,4 @@
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QFile, QPointF, QSignalBlocker, Qt
@@ -10,7 +11,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
@@ -33,6 +33,7 @@ from .storage import (
     mark_document_for_removal,
     update_document,
 )
+from .theme import TitleLabel, WorkspaceList
 
 
 class DocumentView(QWidget):
@@ -45,11 +46,14 @@ class DocumentView(QWidget):
         self._device: QFile | None = None
 
         self.import_button = QPushButton("Import PDF")
+        self.import_button.setProperty("role", "primary")
         self.import_button.clicked.connect(self._import)
         self.categories = QComboBox()
+        self.categories.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.categories.setMinimumContentsLength(10)
         self.categories.setAccessibleName("Category filter")
         self.categories.currentIndexChanged.connect(self._filter)
-        self.library = QListWidget()
+        self.library = WorkspaceList()
         self.library.setAccessibleName("Documents")
         self.library.currentItemChanged.connect(self._select, Qt.ConnectionType.QueuedConnection)
         self.library.itemClicked.connect(self._retry_open)
@@ -59,14 +63,13 @@ class DocumentView(QWidget):
         sidebar.addWidget(self.categories)
         sidebar.addWidget(self.library)
 
-        self.title = QLabel()
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
-        self.title.setWordWrap(True)
+        self.title = TitleLabel()
         self.rename_button = QPushButton("Rename")
         self.rename_button.clicked.connect(self._rename)
         self.category_button = QPushButton("Change category")
         self.category_button.clicked.connect(self._change_category)
         self.remove_button = QPushButton("Remove")
+        self.remove_button.setProperty("role", "danger")
         self.remove_button.clicked.connect(self._remove)
         actions = QHBoxLayout()
         actions.addWidget(self.rename_button)
@@ -91,6 +94,7 @@ class DocumentView(QWidget):
         navigation.addWidget(self.page_label, alignment=Qt.AlignmentFlag.AlignCenter)
         navigation.addWidget(self.next_button)
         self.status = QLabel()
+        self.status.setProperty("role", "status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
 
@@ -101,6 +105,7 @@ class DocumentView(QWidget):
         panel.addWidget(self.reader, stretch=1)
         panel.addLayout(navigation)
         layout = QHBoxLayout(self)
+        layout.setSpacing(18)
         layout.addLayout(sidebar, stretch=1)
         layout.addLayout(panel, stretch=3)
         self._display(None)
@@ -128,9 +133,11 @@ class DocumentView(QWidget):
             for name in sorted({doc.category for doc in self._documents}, key=str.casefold):
                 self.categories.addItem(name, name)
             self.categories.setCurrentIndex(max(0, self.categories.findData(category)))
+        self.categories.setToolTip(escape(self.categories.currentText()))
         self._fill_library(selected or self._selected)
 
     def _filter(self) -> None:
+        self.categories.setToolTip(escape(self.categories.currentText()))
         self._fill_library(self._selected)
 
     def _fill_library(self, selected: Document | None) -> None:
@@ -145,6 +152,7 @@ class DocumentView(QWidget):
                 if document.pending_delete:
                     label += " (removal pending)"
                 item = QListWidgetItem(label)
+                item.setToolTip(escape(label))
                 item.setData(Qt.ItemDataRole.UserRole, document)
                 self.library.addItem(item)
                 if selected and (document.id, document.relative_path) == (selected.id, selected.relative_path):

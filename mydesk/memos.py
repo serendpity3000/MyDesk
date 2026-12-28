@@ -2,13 +2,16 @@ from calendar import monthrange
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QSignalBlocker, QTime, Qt
-from PySide6.QtGui import QFont, QTextCharFormat
+from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCalendarWidget,
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -35,6 +39,7 @@ from .storage import (
     update_schedule_memo,
     update_text_memo,
 )
+from .theme import WorkspaceList
 
 
 MEMO_ROLE = Qt.ItemDataRole.UserRole
@@ -53,9 +58,9 @@ class MemoView(QWidget):
         self.database_path = database_path
         self._loaded_memo: Memo | None = None
 
-        self.memo_list = QListWidget()
+        self.memo_list = WorkspaceList()
         self.memo_list.setAccessibleName("Saved memos")
-        self.schedule_list = QListWidget()
+        self.schedule_list = WorkspaceList()
         self.schedule_list.setAccessibleName("Schedule memos for selected date")
         # Wait for Qt to finish the selection before opening a modal dialog.
         self.memo_list.currentItemChanged.connect(
@@ -80,6 +85,7 @@ class MemoView(QWidget):
         self.time_input.setToolTip("Time (HH:mm, 24-hour clock)")
 
         self.date_button = QToolButton()
+        self.date_button.setObjectName("pickDate")
         self.date_button.setText("Date")
         self.date_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         date_menu = QMenu(self.date_button)
@@ -106,23 +112,32 @@ class MemoView(QWidget):
         self.calendar.setDateRange(QDate(1752, 9, 14), QDate(9999, 12, 31))
         self.date_picker.setDateRange(self.calendar.minimumDate(), self.calendar.maximumDate())
         self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        weekend = QTextCharFormat()
+        weekend.setForeground(QColor("#98432f"))
+        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            self.calendar.setWeekdayTextFormat(day, weekend)
         self._selected_day = self.calendar.selectedDate()
         self._day_heading = QLabel()
         self.calendar.currentPageChanged.connect(self._refresh_schedule)
         self.calendar.selectionChanged.connect(self._change_calendar_date)
 
         new_button = QPushButton("New memo")
+        new_button.setProperty("role", "primary")
         new_button.clicked.connect(self._new_memo)
         save_button = QPushButton("Save")
+        save_button.setProperty("role", "primary")
         save_button.clicked.connect(self._save_memo)
         cancel_button = QPushButton("Cancel")
         cancel_button.clicked.connect(self.discard_changes)
         self.delete_button = QPushButton("Delete")
+        self.delete_button.setProperty("role", "danger")
         self.delete_button.clicked.connect(self._delete_memo)
 
         sidebar = QVBoxLayout()
         sidebar.addWidget(new_button)
-        sidebar.addWidget(QLabel("Saved memos"))
+        saved_heading = QLabel("Saved memos")
+        saved_heading.setProperty("role", "heading")
+        sidebar.addWidget(saved_heading)
         sidebar.addWidget(self.memo_list)
 
         actions = QHBoxLayout()
@@ -132,23 +147,59 @@ class MemoView(QWidget):
         actions.addWidget(self.delete_button)
 
         form = QVBoxLayout()
-        form.addWidget(QLabel("Memo text"))
+        editor_heading = QLabel("Memo text")
+        editor_heading.setProperty("role", "heading")
+        form.addWidget(editor_heading)
         form.addWidget(self.editor)
         form.addWidget(self.schedule_option)
         form.addWidget(schedule_fields)
         form.addLayout(actions)
 
-        calendar_panel = QVBoxLayout()
-        calendar_panel.addWidget(self.calendar)
-        calendar_panel.addWidget(QLabel("Bold dates have schedule memos."))
-        calendar_panel.addWidget(self._day_heading)
-        calendar_panel.addWidget(self.schedule_list)
+        schedule = QVBoxLayout()
+        calendar_hint = QLabel("Bold dates have schedule memos.")
+        calendar_hint.setWordWrap(True)
+        schedule.addWidget(calendar_hint)
+        self._day_heading.setProperty("role", "heading")
+        self._day_heading.setWordWrap(True)
+        schedule.addWidget(self._day_heading)
+        schedule.addWidget(self.schedule_list)
 
-        layout = QHBoxLayout(self)
-        layout.addLayout(sidebar, stretch=1)
-        layout.addLayout(form, stretch=2)
-        layout.addLayout(calendar_panel, stretch=2)
+        editors = QHBoxLayout()
+        editors.setSpacing(16)
+        editors.addLayout(sidebar, stretch=1)
+        editors.addLayout(form, stretch=2)
+        self._calendar_panel = QVBoxLayout()
+        self._calendar_panel.addWidget(self.calendar)
+        self._calendar_panel.addLayout(schedule, stretch=1)
+        self._panels = QHBoxLayout()
+        self._panels.setSpacing(16)
+        self._panels.addLayout(editors, stretch=3)
+        self._panels.addLayout(self._calendar_panel, stretch=2)
+
+        self._content = QWidget()
+        self._content.setObjectName("memoContent")
+        self._content.setLayout(self._panels)
+        self._scroll = QScrollArea()
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setWidget(self._content)
+        self._scroll.viewport().setAutoFillBackground(False)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._scroll)
         self._load_memo(None)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Change layout directions in place. Rebuilding the lists would reload the draft.
+        narrow = event.size().width() < 790
+        direction = QBoxLayout.Direction
+        panels = direction.TopToBottom if narrow else direction.LeftToRight
+        if self._panels.direction() == panels:
+            return
+        self._panels.setDirection(panels)
+        self._calendar_panel.setDirection(direction.LeftToRight if narrow else direction.TopToBottom)
+        self._content.setMinimumHeight(540 if narrow else 0)
 
     def refresh(self) -> None:
         self._refresh_text_memos()
@@ -221,6 +272,7 @@ class MemoView(QWidget):
         if memo.scheduled_at is not None:
             preview = f"{memo.scheduled_at:%H:%M}  {preview}"
         item.setText(preview)
+        item.setToolTip(escape(preview))
         item.setData(MEMO_ROLE, memo)
 
     def _loaded_row(self, memo_list: QListWidget) -> int:

@@ -32,15 +32,19 @@ The main window hosts four feature views. Each feature owns its UI and workflows
 
 The focus module keeps its session state in memory while the application is open. `FocusTimer` uses a monotonic deadline in nanoseconds. A Qt timer samples the remaining time every 200 ms, so a delayed update catches up on the next sample. The display rounds up to whole seconds. Pausing preserves the exact remaining time, and resuming sets a new deadline. Reset restores the configured duration for the current phase.
 
-## 2. Preliminary wireframes
+## 2. Workspace design and wireframes
 
-The desk uses a warm neutral background and familiar cues such as paper notes, notebook spines, and a folder tab. Controls use readable text, visible keyboard focus, and standard Qt behavior. Color can reinforce selection or status, with text carrying the meaning. The feature area expands with the window, and lists and editors scroll as needed. Bracketed labels show controls. Example content is illustrative.
+The Desk uses an oak surface with four original Qt illustrations. Each illustrated object and its label form a single button. The memo pad and calendar, bound notebook, PDF folder, and timer with a music note correspond to the four modules. Qt draws the wood grain and illustrations locally at the current window size.
+
+The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The notebook shelf retains its spine detail. Long titles and list previews use an ellipsis and a tooltip.
+
+The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. Editors, lists, and the PDF reader expand with the window. The Focus completion banner stays above the active page. Bracketed labels in the wireframes show controls.
 
 ### Main workspace
 
 ```text
 +----------------------------------------------------------------+
-| MyDesk                                                         |
+|                             MyDesk                             |
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
 |  | Memo pad and calendar  |   | Notebook shelf              |  |
@@ -54,7 +58,7 @@ The desk uses a warm neutral background and familiar cues such as paper notes, n
 +----------------------------------------------------------------+
 ```
 
-Each tile opens its feature. Inside a feature, the top bar links directly to the other views and back to the desk.
+Tab moves between the Desk buttons. Space opens the focused module. Inside a module, the top bar links directly to the other views and back to the Desk.
 
 ### Memos and Schedule
 
@@ -75,6 +79,8 @@ Each tile opens its feature. Inside a feature, the top bar links directly to the
 ```
 
 A scheduled memo marks its date in the calendar. Selecting that date shows its entries, and selecting an entry opens it in the same memo form. An unscheduled memo needs only text. Refresh the list, affected date markers, and selected day after a successful save or deletion.
+
+Below 790 logical pixels of memo view width, the calendar and the selected day's entries move below the list and editor. The view scrolls vertically when needed. The layout changes direction in place, keeping the same widgets, selected items, draft fields, calendar month, and keyboard focus.
 
 ### Notebooks
 

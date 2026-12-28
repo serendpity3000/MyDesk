@@ -1,9 +1,8 @@
 from pathlib import Path
 
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -13,10 +12,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .desk import Desk
 from .documents import DocumentView
 from .focus import FocusView
 from .memos import MemoView
 from .notebooks import NotebookView
+from .theme import WORKSPACE_STYLE
 
 
 MODULE_TITLES = ("Memos and Schedule", "Notebooks", "Documents", "Focus")
@@ -26,11 +27,19 @@ class MainWindow(QMainWindow):
     def __init__(self, database_path: Path) -> None:
         super().__init__()
         self.setWindowTitle("MyDesk")
+        self.setMinimumSize(680, 450)
         self.resize(900, 580)
 
         central = QWidget()
+        central.setObjectName("workspace")
+        central.setFont(QFont("Segoe UI", 10))
+        palette = central.palette()
+        palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#5e6963"))
+        central.setPalette(palette)
+        central.setStyleSheet(WORKSPACE_STYLE)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
 
         self.navigation = QWidget()
         navigation_layout = QHBoxLayout(self.navigation)
@@ -38,7 +47,7 @@ class MainWindow(QMainWindow):
         self.navigation_buttons = QButtonGroup(self)
 
         self.pages = QStackedWidget()
-        self.pages.addWidget(self._make_desk())
+        self.pages.addWidget(Desk(MODULE_TITLES, self._show_page))
         self.memo_view = MemoView(database_path)
         self.pages.addWidget(self.memo_view)
         self.notebook_view = NotebookView(database_path)
@@ -59,9 +68,11 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(self.navigation)
         self.focus_notice = QWidget()
+        self.focus_notice.setObjectName("focusNotice")
         notice_layout = QHBoxLayout(self.focus_notice)
         self.focus_message = QLabel()
         self.start_next_button = QPushButton()
+        self.start_next_button.setProperty("role", "primary")
         self.start_next_button.clicked.connect(self.focus_view.toggle_timer)
         self.dismiss_button = QPushButton("Dismiss")
         self.dismiss_button.clicked.connect(self.focus_notice.hide)
@@ -76,40 +87,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self._show_page(0)
 
-    def _make_desk(self) -> QWidget:
-        desk = QWidget()
-        desk.setObjectName("desk")
-        desk.setStyleSheet("#desk { background-color: #f5ede1; } #desk QLabel { color: #26221c; }")
-        layout = QVBoxLayout(desk)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(self._heading("MyDesk"))
-
-        tiles = QGridLayout()
-        tiles.setSpacing(16)
-        for position, title in enumerate(MODULE_TITLES):
-            button = QPushButton(title)
-            button.setMinimumHeight(64)
-            button.clicked.connect(lambda _checked=False, page=position + 1: self._show_page(page))
-            row, column = divmod(position, 2)
-            tiles.addWidget(button, row, column)
-
-        layout.addLayout(tiles)
-        layout.addStretch()
-        return desk
-
     def _show_focus_notice(self, message: str, action: str) -> None:
         self.focus_message.setText(message)
         self.start_next_button.setText(action)
         self.focus_notice.show()
-
-    @staticmethod
-    def _heading(text: str) -> QLabel:
-        label = QLabel(text)
-        font = label.font()
-        font.setPointSize(20)
-        font.setBold(True)
-        label.setFont(font)
-        return label
 
     def _can_leave_page(self) -> bool:
         current = self.pages.currentWidget()

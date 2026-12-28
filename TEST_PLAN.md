@@ -171,3 +171,18 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Offline release verification (`NFR-06`) | Not Run | The source checks used local files. Verify launch, countdown, and playback on the packaged application with networking disabled. |
 
 **Scope** Timer state lasts for the current application session. Music is selected locally. Release music will be prepared separately.
+
+## DEV-006 — Workspace Integration and UI Refinement
+
+**Environment** Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1. Used native Windows Qt windows, keyboard and mouse test events, temporary data, and the existing WAV test fixture. Set `QT_SCALE_FACTOR` to 1, 1.25, and 1.5 for separate runs.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Desk and navigation (`SYS-01`) | Pass | Focused each illustrated Desk button and opened the corresponding module with Space. Inspected keyboard focus borders, the active navigation button, and disabled controls in the window captures. |
+| Readability and resizing (`NFR-02`) | Pass | Checked 680 × 450, 821 × 500, 822 × 500, 900 × 580, and larger windows up to 1200 × 720 logical pixels. At 150% scaling the largest check used 1200 × 660. Buttons and fields remained accessible. The memo view scrolled vertically at the minimum size and Tab reached the calendar. Long titles retained their full text in tooltips. |
+| Contrast | Pass | Calculated contrast from the theme colors. Ink on ivory measured 11.76:1, white on teal 6.71:1, and disabled text on gray 4.66:1. The light calendar header made the native black arrows visible. |
+| Drafts and calendar (`NFR-04`) | Pass | Repeated resizing preserved the selected schedule item, draft body, date and time edits, calendar month, bold dates, and field focus. Canceling navigation or close preserved drafts. A new regression test caught horizontal overflow in the offscreen renderer. Wrapping the calendar heading and hint resolved it. |
+| Documents and Focus (`DOC-03`, `FOC-02`–`FOC-04`) | Pass | The PDF reader retained its selected document and page during resize. The timer and decoded WAV playback continued across all modules. Validation and completion controls remained accessible at 680 × 450. |
+| Full regression suite | Pass | All 71 automated tests passed, including the new resize test and the 70 existing cases. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** Five 1080 × 660 PNGs with sample data are in `build/dev006-checks/screenshots`. The captures are local review files. Listening, native file picker, clean offline launch, and student usability checks remain open for system testing.

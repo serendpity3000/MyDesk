@@ -1,3 +1,4 @@
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -5,7 +6,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
@@ -23,6 +23,7 @@ from .storage import (
     rename_notebook,
     save_notebook,
 )
+from .theme import TitleLabel, WorkspaceList
 
 
 NOTEBOOK_ID = Qt.ItemDataRole.UserRole
@@ -34,26 +35,23 @@ class NotebookView(QWidget):
         self.database_path = database_path
         self._notebook_id: int | None = None
 
-        self.shelf = QListWidget()
+        self.shelf = WorkspaceList()
         self.shelf.setAccessibleName("Notebooks")
-        self.shelf.setStyleSheet(
-            "QListWidget::item { border-left: 5px solid #96704e; padding: 8px; margin: 3px; }"
-            "QListWidget::item:selected { background: #e9ddcc; color: #302419; }"
-        )
+        self.shelf.setObjectName("shelf")
         # Let Qt finish changing the selection before asking about unsaved edits.
         self.shelf.currentItemChanged.connect(self._select_notebook, Qt.ConnectionType.QueuedConnection)
         new_button = QPushButton("New notebook")
+        new_button.setProperty("role", "primary")
         new_button.clicked.connect(self._new_notebook)
         sidebar = QVBoxLayout()
         sidebar.addWidget(new_button)
         sidebar.addWidget(self.shelf)
 
-        self.title = QLabel()
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
-        self.title.setWordWrap(True)
+        self.title = TitleLabel()
         self.rename_button = QPushButton("Rename")
         self.rename_button.clicked.connect(self._rename_notebook)
         self.delete_button = QPushButton("Delete")
+        self.delete_button.setProperty("role", "danger")
         self.delete_button.clicked.connect(self._delete_notebook)
         header = QHBoxLayout()
         header.addWidget(self.title, stretch=1)
@@ -65,7 +63,9 @@ class NotebookView(QWidget):
         self.editor.setPlaceholderText("Write your notes here")
         self.editor.document().modificationChanged.connect(self._show_modified)
         self.status = QLabel()
+        self.status.setProperty("role", "status")
         self.save_button = QPushButton("Save")
+        self.save_button.setProperty("role", "primary")
         self.save_button.clicked.connect(self._save)
         footer = QHBoxLayout()
         footer.addWidget(self.status, stretch=1)
@@ -76,6 +76,7 @@ class NotebookView(QWidget):
         page.addWidget(self.editor)
         page.addLayout(footer)
         layout = QHBoxLayout(self)
+        layout.setSpacing(18)
         layout.addLayout(sidebar, stretch=1)
         layout.addLayout(page, stretch=3)
         self._show_notebook(None, "", "")
@@ -102,6 +103,7 @@ class NotebookView(QWidget):
     @staticmethod
     def _shelf_item(notebook_id: int, title: str) -> QListWidgetItem:
         item = QListWidgetItem(title)
+        item.setToolTip(escape(title))
         item.setData(NOTEBOOK_ID, notebook_id)
         return item
 
@@ -189,6 +191,7 @@ class NotebookView(QWidget):
         title = title.strip()
         self.title.setText(title)
         self.shelf.currentItem().setText(title)
+        self.shelf.currentItem().setToolTip(escape(title))
 
     def _save(self) -> bool:
         if self._notebook_id is None:

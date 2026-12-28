@@ -157,6 +157,40 @@ class ScheduleCalendarTests(unittest.TestCase):
             with self.assertRaisesRegex(StorageError, "Close the other MyDesk window"):
                 _confirm_upgrade()
 
+    def test_resizing_preserves_schedule_selection_and_unsaved_fields(self) -> None:
+        create_schedule_memo(self.database_path, "Lab", datetime(2026, 12, 31, 9))
+        window = MainWindow(self.database_path)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.hide)
+        window.show()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        view.calendar.setSelectedDate(self.old_day)
+        view.schedule_list.setCurrentRow(0)
+        self.app.processEvents()
+        view.editor.insertPlainText(" draft")
+        view.date_input.setText("2027-01-01")
+        view.time_input.setText("10:45")
+        view.time_input.setFocus()
+        selected = view.schedule_list.currentItem()
+        draft = view.editor.toPlainText()
+        with patch.object(QMessageBox, "warning") as warning:
+            for width, height in ((680, 450), (1200, 760), (680, 450), (900, 580)):
+                window.resize(width, height)
+                self.app.processEvents()
+                self.assertEqual(view.calendar.selectedDate(), self.old_day)
+                self.assertEqual((view.calendar.yearShown(), view.calendar.monthShown()), (2026, 12))
+                self.assertEqual(view.calendar.dateTextFormat(self.old_day).fontWeight(), QFont.Weight.Bold)
+                self.assertIs(view.schedule_list.currentItem(), selected)
+                self.assertEqual(view.editor.toPlainText(), draft)
+                self.assertTrue(view.editor.document().isModified())
+                self.assertEqual(view.date_input.text(), "2027-01-01")
+                self.assertEqual(view.time_input.text(), "10:45")
+                self.assertTrue(view.time_input.hasFocus())
+                self.assertEqual(view._scroll.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(view._scroll.verticalScrollBar().maximum() > 0, width == 680)
+            warning.assert_not_called()
+
     def test_saving_moving_and_deleting_updates_marks_and_day_list(self) -> None:
         create_schedule_memo(self.database_path, "Early memo", datetime(2026, 12, 31, 9))
         self.view.refresh()
