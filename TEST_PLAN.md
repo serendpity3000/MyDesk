@@ -153,3 +153,21 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 **Verification** Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` and exercised the Windows Qt widgets with test events. Inspected the recovery dialog capture. The native file picker and password-protected PDFs remain unverified.
 
 **Recovery limits** Legacy or incomplete markers, ambiguous copies, and unavailable file IDs require inspection. A busy database or locked file can delay cleanup. The database lock coordinates MyDesk instances. External programs can still change a file between verification and removal.
+
+## DEV-005 — Focus Mode
+
+**Environment** Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1. Used temporary databases, Qt test events, and native Windows window captures. The only audio source was the existing five-second PCM WAV fixture under `build/dev001-checks/fixtures`. It remains a test asset.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Configuration (`FOC-01`) | Pass | Verified the 25-minute study and 5-minute break defaults. Both fields rejected blank, negative, zero, fractional, nonnumeric, and out-of-range values. The timer accepted 1 and 1,440 minutes. Running and paused sessions blocked changes. Reset unlocked both fields. |
+| Timer controls and accuracy (`FOC-02`) | Pass | Clock-controlled tests verified precise pause and resume, repeated Start, reset in both phases, and delayed updates. A real one-minute Windows session completed in 60.223 seconds. After blocking UI updates for 2.2 seconds, the display caught up to 00:56 at about four seconds elapsed. |
+| Completion and navigation (`FOC-03`, `SYS-01`) | Pass | The countdown continued through Documents, Notebooks, the Desk, and Memos. With an unsaved memo open, one notice offered Start break. Starting it preserved the draft. The break produced one Start study notice. Dismissal and repeated refreshes produced no duplicate. A late pause also produced a single notice. |
+| Local playback (`FOC-04`) | Pass | Qt decoded WAV frames across navigation and session changes. Pause held the position for 300 ms, Resume advanced it, and playback continued beyond the five-second file length. The output volume property changed from 12% to 40%. Reset kept playback running. Closing stopped playback and timer updates. |
+| Audio errors (`FOC-04`) | Pass | A missing path produced a warning in the Windows view. Automated tests simulated an unavailable output device and a format error. The timer continued to zero and notified the user. |
+| DEV-005-FIX — Reset at expiry (`FOC-02`, `FOC-03`) | Pass | Before the fix, pressing Reset one nanosecond after the deadline and before the next refresh produced zero notices. The regression test now verifies one notice, a stopped countdown at 00:00, and a working Start break action. Another refresh produces no duplicate. Reset one nanosecond before the deadline restores the full duration and unlocks settings without a notice. |
+| Full regression suite | Pass | All 70 tests passed, including 12 Focus tests and the previous 58 tests. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+| Listening and native picker | Not Run | The Windows checks supplied a path through the file picker call and verified Qt output settings and decoded frames. Manually choose an authorized local track, listen for silence during pause, and compare volume levels after resuming. |
+| Offline release verification (`NFR-06`) | Not Run | The source checks used local files. Verify launch, countdown, and playback on the packaged application with networking disabled. |
+
+**Scope** Timer state lasts for the current application session. Music is selected locally. Release music will be prepared separately.

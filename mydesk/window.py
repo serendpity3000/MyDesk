@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .documents import DocumentView
+from .focus import FocusView
 from .memos import MemoView
 from .notebooks import NotebookView
 
@@ -44,7 +45,8 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.notebook_view)
         self.document_view = DocumentView(database_path)
         self.pages.addWidget(self.document_view)
-        self.pages.addWidget(self._make_placeholder(MODULE_TITLES[3]))
+        self.focus_view = FocusView()
+        self.pages.addWidget(self.focus_view)
 
         for index, title in enumerate(("Desk", *MODULE_TITLES)):
             button = QPushButton(title)
@@ -56,6 +58,20 @@ class MainWindow(QMainWindow):
         self.navigation_buttons.idClicked.connect(self._show_page)
 
         layout.addWidget(self.navigation)
+        self.focus_notice = QWidget()
+        notice_layout = QHBoxLayout(self.focus_notice)
+        self.focus_message = QLabel()
+        self.start_next_button = QPushButton()
+        self.start_next_button.clicked.connect(self.focus_view.toggle_timer)
+        self.dismiss_button = QPushButton("Dismiss")
+        self.dismiss_button.clicked.connect(self.focus_notice.hide)
+        notice_layout.addWidget(self.focus_message, stretch=1)
+        notice_layout.addWidget(self.start_next_button)
+        notice_layout.addWidget(self.dismiss_button)
+        self.focus_notice.hide()
+        self.focus_view.session_completed.connect(self._show_focus_notice)
+        self.focus_view.clear_notification.connect(self.focus_notice.hide)
+        layout.addWidget(self.focus_notice)
         layout.addWidget(self.pages, stretch=1)
         self.setCentralWidget(central)
         self._show_page(0)
@@ -81,14 +97,10 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return desk
 
-    @staticmethod
-    def _make_placeholder(title: str) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.addWidget(MainWindow._heading(title))
-        layout.addWidget(QLabel("This module is under development."))
-        layout.addStretch()
-        return page
+    def _show_focus_notice(self, message: str, action: str) -> None:
+        self.focus_message.setText(message)
+        self.start_next_button.setText(action)
+        self.focus_notice.show()
 
     @staticmethod
     def _heading(text: str) -> QLabel:
@@ -128,4 +140,5 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.document_view.close_reader()
+        self.focus_view.shutdown()
         super().closeEvent(event)

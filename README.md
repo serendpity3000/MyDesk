@@ -1,6 +1,6 @@
 # MyDesk
 
-MyDesk is a local Windows study workspace. DEV-001 opens the Desk and four placeholder views for Memos and Schedule, Notebooks, Documents, and Focus.
+MyDesk is a local Windows study workspace for memos and schedules, notebooks, PDF documents, and timed study sessions.
 
 ## Install and run on Windows
 
@@ -16,6 +16,14 @@ With a workspace-local CPython distribution, use its executable to create `.venv
 
 On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a `documents` subdirectory. Later launches use the same location. A startup dialog explains storage errors and databases that require a newer MyDesk version. For manual checks with disposable data, point `LOCALAPPDATA` to a temporary directory in a dedicated PowerShell session before launching MyDesk from that session.
 
+## Focus mode
+
+Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings.
+
+The countdown continues while you use other modules. When a session ends, the banner offers **Start break** or **Start study**. You can dismiss it and start the next session from Focus later. Closing MyDesk ends the session.
+
+Use **Choose track** to select an authorized local audio file, then **Play**. Playback repeats until you pause it, select another track, or close MyDesk. Volume and playback are independent of the timer. MyDesk works offline and includes no bundled music.
+
 ## Run the automated tests
 
 ```powershell
@@ -25,6 +33,6 @@ On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a 
 
 Each database test creates its own temporary data directory. The tests cover initial schema creation, persistence after reinitialization, newer and unfamiliar schemas, and filesystem errors.
 
-## DEV-001 verification
+## Windows verification
 
-DEV-001 passed its six acceptance criteria on Windows 10 22H2 x64. See the [test plan and results](TEST_PLAN.md) for evidence and the remaining Windows packaging and audio checks.
+The 69 automated tests passed on Windows 10 22H2 x64. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

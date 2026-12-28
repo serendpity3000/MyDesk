@@ -30,7 +30,7 @@ The main window hosts four feature views. Each feature owns its UI and workflows
 | Focus | Validate positive study and break durations, run the countdown, signal completion once, and let the user start the next session. Manage audio independently of the countdown (`FOC-01`–`FOC-04`). |
 | Shared storage | Serve saved records on startup, commit changes before reporting success, and give features a consistent way to handle read and write failures (`SYS-02`, `SYS-03`). |
 
-The focus module keeps its session state in memory while the application is open. A monotonic clock measures elapsed time, and a Qt timer refreshes the display. Pausing captures the remaining duration. Resuming continues from that duration. Reset restores the configured duration for the current phase.
+The focus module keeps its session state in memory while the application is open. `FocusTimer` uses a monotonic deadline in nanoseconds. A Qt timer samples the remaining time every 200 ms, so a delayed update catches up on the next sample. The display rounds up to whole seconds. Pausing preserves the exact remaining time, and resuming sets a new deadline. Reset restores the configured duration for the current phase.
 
 ## 2. Preliminary wireframes
 
@@ -123,11 +123,15 @@ Select a document to open it in place. During import, the file picker and valida
 |                                                                |
 |         Study [25] min           Break [5] min                 |
 |                                                                |
-|         Track [Piano study v]     [Play]     Volume [----o--]  |
+|         [Choose track]            [Play]     Volume [----o--]  |
 +----------------------------------------------------------------+
 ```
 
-The timer's primary button shows Start, Pause, or Resume for its current state. Duration fields can be edited before starting or after reset. At completion, an app-level message offers Start break or Start study as appropriate. The timer remains usable if an audio file or output device is unavailable.
+Study and break durations default to 25 and 5 minutes. Both accept whole minutes from 1 to 1,440. Invalid input disables Start and displays the allowed range. The fields are editable before starting and after reset. A running or paused session keeps its original settings.
+
+The main window keeps the same Focus view across navigation. The timer signals completion once when the remaining time reaches zero, including when a late pause detects expiry. A banner above the current view offers Start break or Start study and Dismiss. The next session starts only when requested. Dismissing the banner leaves the next-session action available in Focus.
+
+Choose an authorized local audio file and use Play, Pause, Resume, and Volume. `QMediaPlayer` repeats the selected file through `QAudioOutput`. Audio continues independently across navigation, timer controls, and session changes. Missing files, unavailable devices, and playback errors produce a message in Focus. Closing MyDesk stops the timer and playback. The application includes no release music.
 
 ## 3. Local storage and notebook evolution
 
