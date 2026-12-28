@@ -9,6 +9,7 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from mydesk.focus_timer import FocusTimer, Phase, TimerState
+from mydesk.memo_board import MemoDialog
 from mydesk.storage import initialize_storage
 from mydesk.window import MainWindow
 
@@ -69,8 +70,11 @@ class FocusWindowTests(unittest.TestCase):
         notices = QSignalSpy(self.view.session_completed)
         self.view.primary_button.click()
         self.window.navigation_buttons.button(1).click()
-        self.window.memo_view.show_schedule()
-        editor = self.window.memo_view.editor
+        board = self.window.memo_view.board
+        dialog = MemoDialog(board, board.database_path)
+        self.addCleanup(dialog.hide)
+        dialog.open()
+        editor = dialog.editor
         editor.insertPlainText("Unfinished memo")
         self.now = 65_000_000_000
         QTest.qWait(350)

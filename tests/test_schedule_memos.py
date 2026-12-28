@@ -6,11 +6,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, Qt, QTimer
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from mydesk.memo_board import MemoDialog
 from mydesk.memos import MemoView
 from mydesk.__main__ import _confirm_upgrade
 from mydesk.window import MainWindow
@@ -20,6 +21,7 @@ from mydesk.storage import (
     create_text_memo,
     delete_schedule_memo,
     initialize_storage,
+    list_board_memos,
     list_schedule_memos,
     list_text_memos,
     update_schedule_memo,
@@ -135,12 +137,21 @@ class ScheduleCalendarTests(unittest.TestCase):
         self.database_path = initialize_storage(Path(scratch.name) / "Calendar data")
         self.view = MemoView(self.database_path)
         self.addCleanup(self.view.deleteLater)
-        self.view.show_schedule()
-        self.calendar = self.view.calendar
+        self.board = self.view.board
+        self.calendar = self.board.calendar
         self.old_day = QDate(2026, 12, 31)
         self.next_day = QDate(2027, 1, 1)
         self.calendar.setSelectedDate(self.old_day)
-        self.buttons = {button.text(): button for button in self.view.findChildren(QPushButton)}
+        self.view.show()
+        self.addCleanup(self.view.hide)
+
+    def dialog(self, memo=None) -> MemoDialog:
+        dialog = MemoDialog(self.board, self.database_path, memo)
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.hide)
+        dialog.show()
+        self.app.processEvents()
+        return dialog
 
     def is_marked(self, day: QDate) -> bool:
         return self.calendar.dateTextFormat(day).fontWeight() == QFont.Weight.Bold
@@ -160,137 +171,115 @@ class ScheduleCalendarTests(unittest.TestCase):
 
     def test_resizing_preserves_schedule_selection_and_unsaved_fields(self) -> None:
         create_schedule_memo(self.database_path, "Lab", datetime(2026, 12, 31, 9))
-        window = MainWindow(self.database_path)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.hide)
-        window.show()
-        window.navigation_buttons.button(1).click()
-        view = window.memo_view
-        view.show_schedule()
-        view.calendar.setSelectedDate(self.old_day)
-        view.schedule_list.setCurrentRow(0)
-        self.app.processEvents()
-        view.editor.insertPlainText(" draft")
-        view.date_input.setText("2027-01-01")
-        view.time_input.setText("10:45")
-        view.time_input.setFocus()
-        selected = view.schedule_list.currentItem()
-        draft = view.editor.toPlainText()
+        self.board._pick_date(self.old_day)
+        selected = self.board.notes[0]
+        dialog = self.dialog(selected.memo)
+        dialog.editor.insertPlainText(" draft")
+        dialog.date_input.setText("2027-01-01")
+        dialog.time_input.setText("10:45")
+        dialog.time_input.setFocus()
+        draft = dialog.editor.body()
         with patch.object(QMessageBox, "warning") as warning:
             for width, height in ((680, 450), (1200, 760), (680, 450), (900, 580)):
-                window.resize(width, height)
+                self.view.resize(width, height)
+                dialog.resize(width, height)
                 self.app.processEvents()
-                self.assertEqual(view.calendar.selectedDate(), self.old_day)
-                self.assertEqual((view.calendar.yearShown(), view.calendar.monthShown()), (2026, 12))
-                self.assertEqual(view.calendar.dateTextFormat(self.old_day).fontWeight(), QFont.Weight.Bold)
-                self.assertIs(view.schedule_list.currentItem(), selected)
-                self.assertEqual(view.editor.toPlainText(), draft)
-                self.assertTrue(view.editor.document().isModified())
-                self.assertEqual(view.date_input.text(), "2027-01-01")
-                self.assertEqual(view.time_input.text(), "10:45")
-                self.assertTrue(view.time_input.hasFocus())
-                self.assertEqual(view._scroll.horizontalScrollBar().maximum(), 0)
-                self.assertEqual(view._scroll.verticalScrollBar().maximum() > 0, width == 680)
+                self.assertEqual(self.calendar.selectedDate(), self.old_day)
+                self.assertTrue(self.is_marked(self.old_day))
+                self.assertIs(self.board.notes[0], selected)
+                self.assertEqual(dialog.editor.body(), draft)
+                self.assertTrue(dialog.editor.document().isModified())
+                self.assertEqual(dialog.date_input.text(), "2027-01-01")
+                self.assertEqual(dialog.time_input.text(), "10:45")
+                self.assertTrue(dialog.time_input.hasFocus())
+                self.assertEqual(self.board.scroll.horizontalScrollBar().maximum(), 0)
             warning.assert_not_called()
 
     def test_saving_moving_and_deleting_updates_marks_and_day_list(self) -> None:
         create_schedule_memo(self.database_path, "Early memo", datetime(2026, 12, 31, 9))
-        self.view.refresh()
+        self.board._pick_date(self.old_day)
         self.assertTrue(self.is_marked(self.old_day))
-
-        self.buttons["New event"].click()
-        self.view.schedule_option.setChecked(True)
-        self.assertEqual(self.view.date_input.text(), "2026-12-31")
-        self.view.time_input.setText("10:30")
-        self.view.editor.insertPlainText("Move this memo")
-        self.buttons["Save"].click()
-        self.assertEqual(self.view.schedule_list.count(), 2)
-        self.assertEqual(self.view.schedule_list.item(0).text(), "09:00  Early memo")
-
-        self.view.date_input.setText("2027-01-01")
-        self.buttons["Save"].click()
-        self.assertEqual(self.calendar.selectedDate(), self.next_day)
+        dialog = self.dialog()
+        dialog.schedule.setChecked(True)
+        dialog.date_picker.calendar.clicked.emit(self.old_day)
+        dialog.time_input.setText("10:30")
+        dialog.editor.insertPlainText("Move this memo")
+        dialog.submit.click()
+        self.board.refresh()
+        self.assertEqual(len(self.board.notes), 2)
+        self.assertEqual(self.board.notes[1].memo.body, "Early memo")
+        dialog = self.dialog(self.board.notes[0].memo)
+        dialog.date_input.setText("2027-01-01")
+        dialog.submit.click()
+        self.calendar.setSelectedDate(self.next_day)
+        self.board._pick_date(self.next_day)
         self.assertTrue(self.is_marked(self.next_day))
-        self.assertEqual(self.view.schedule_list.item(0).text(), "10:30  Move this memo")
-        self.assertEqual(self.view.schedule_list.count(), 1)
-
+        self.assertEqual(len(self.board.notes), 1)
+        self.assertEqual(self.board.notes[0].memo.scheduled_at, datetime(2027, 1, 1, 10, 30))
+        dialog = self.dialog(self.board.notes[0].memo)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
-            self.buttons["Delete"].click()
+            dialog._delete()
+        self.assertTrue(dialog.isVisible())
         self.assertTrue(self.is_marked(self.next_day))
-        self.assertEqual(self.view.schedule_list.count(), 1)
-
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            self.buttons["Delete"].click()
+            dialog._delete()
+        self.board.refresh()
         self.assertFalse(self.is_marked(self.next_day))
-        self.assertEqual(self.view.schedule_list.count(), 0)
-
+        self.assertEqual(self.board.notes, [])
         self.calendar.setSelectedDate(self.old_day)
+        self.board._pick_date(self.old_day)
         self.assertTrue(self.is_marked(self.old_day))
-        self.assertEqual(self.view.schedule_list.count(), 1)
-        self.assertEqual(self.view.schedule_list.item(0).text(), "09:00  Early memo")
+        self.assertEqual(len(self.board.notes), 1)
+        self.assertEqual(self.board.notes[0].memo.body, "Early memo")
 
-    def test_canceling_calendar_change_preserves_a_time_only_draft(self) -> None:
-        create_schedule_memo(self.database_path, "Early memo", datetime(2026, 12, 31, 9))
-        self.view.refresh()
-        self.view.schedule_list.setCurrentRow(0)
-        self.app.processEvents()
-        self.view.time_input.setText("11:15")
-
+    def test_calendar_change_and_cancel_preserve_a_time_only_draft(self) -> None:
+        original = datetime(2026, 12, 31, 9)
+        create_schedule_memo(self.database_path, "Early memo", original)
+        self.board._pick_date(self.old_day)
+        dialog = self.dialog(self.board.notes[0].memo)
+        dialog.time_input.setText("11:15")
+        dialog.date_picker.calendar.clicked.emit(self.next_day)
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel) as prompt:
-            self.calendar.setSelectedDate(self.next_day)
+            dialog.reject()
         prompt.assert_called_once()
-        self.assertEqual(self.calendar.selectedDate(), self.old_day)
-        self.assertEqual(self.view.time_input.text(), "11:15")
-        self.assertEqual(self.view.editor.toPlainText(), "Early memo")
-        self.assertEqual(self.view.schedule_list.currentRow(), 0)
-
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.date_input.text(), "2027-01-01")
+        self.assertEqual(dialog.time_input.text(), "11:15")
+        self.assertEqual(dialog.editor.body(), "Early memo")
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
-            self.calendar.setSelectedDate(self.next_day)
-        self.assertEqual(self.calendar.selectedDate(), self.next_day)
-        self.assertEqual(self.view.editor.toPlainText(), "")
-        self.calendar.setSelectedDate(self.old_day)
-        self.assertEqual(self.view.schedule_list.item(0).text(), "09:00  Early memo")
+            dialog.reject()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(list_board_memos(self.database_path)[0].scheduled_at, original)
 
     def test_calendar_browsing_preserves_a_text_memo_draft(self) -> None:
-        memo_id = create_text_memo(self.database_path, "Saved text")
-        self.view.refresh()
-        self.view.show_board()
-        note = self.view.board.notes[0]
-        self.assertEqual(note.memo.id, memo_id)
-        draft = []
-
-        def browse_calendar():
-            dialog = self.app.activeModalWidget()
-            dialog.editor.insertPlainText("Draft edit")
-            self.calendar.setSelectedDate(self.next_day)
-            draft.append((dialog.editor.document().isModified(), dialog.editor.body()))
-            dialog.reject()
-
-        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
-            QTimer.singleShot(0, browse_calendar)
-            note.click()
-        self.assertTrue(draft[0][0])
-        self.assertIn("Draft edit", draft[0][1])
-        self.assertIs(self.view.board.notes[0], note)
-        self.assertEqual(list_text_memos(self.database_path), [(memo_id, "Saved text")])
+        create_text_memo(self.database_path, "Saved text")
+        self.board.refresh()
+        note = self.board.notes[0]
+        dialog = self.dialog(note.memo)
+        dialog.editor.insertPlainText("Draft edit")
+        dialog.date_picker.calendar.setSelectedDate(self.next_day)
+        self.assertTrue(dialog.editor.document().isModified())
+        self.assertIn("Draft edit", dialog.editor.body())
+        self.assertIs(self.board.notes[0], note)
+        self.assertEqual(dialog.date_input.text(), note.memo.intended_date.isoformat())
 
     def test_date_and_time_controls_reject_impossible_values(self) -> None:
-        self.view.schedule_option.setChecked(True)
-        self.view.editor.insertPlainText("Leap day")
-        self.view.date_input.setText("2028-02-29")
+        dialog = self.dialog()
+        dialog.schedule.setChecked(True)
+        dialog.editor.insertPlainText("Leap day")
+        dialog.date_input.setText("2028-02-29")
         for value in ("25:00", "12:70", "9:00", ""):
             with self.subTest(time=value), patch.object(QMessageBox, "warning") as warning:
-                self.view.time_input.setText(value)
-                self.buttons["Save"].click()
+                dialog.time_input.setText(value)
+                dialog.submit.click()
                 warning.assert_called_once()
                 self.assertIn("valid time", warning.call_args.args[2])
-                self.assertEqual(self.view.time_input.text(), value)
-                self.assertEqual(self.view.editor.toPlainText(), "Leap day")
-                self.assertEqual(list_schedule_memos(self.database_path, date(2028, 2, 29), date(2028, 2, 29)), [])
-        self.view.time_input.setText("09:00")
-        self.buttons["Save"].click()
-        self.assertEqual(self.calendar.selectedDate(), QDate(2028, 2, 29))
-        self.assertEqual(self.view.schedule_list.item(0).text(), "09:00  Leap day")
+                self.assertEqual(dialog.time_input.text(), value)
+                self.assertEqual(dialog.editor.body(), "Leap day")
+                self.assertEqual(list_board_memos(self.database_path), [])
+        dialog.time_input.setText("09:00")
+        dialog.submit.click()
+        self.assertEqual(list_board_memos(self.database_path)[0].scheduled_at, datetime(2028, 2, 29, 9))
 
     def test_closing_with_focused_time_edit_prompts_and_preserves_draft(self) -> None:
         original = datetime(2026, 12, 31, 9, 30)
@@ -300,21 +289,22 @@ class ScheduleCalendarTests(unittest.TestCase):
         window.show()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
-        view.show_schedule()
-        view.calendar.setSelectedDate(self.old_day)
-        view.schedule_list.setCurrentRow(0)
+        view.board._pick_date(self.old_day)
+        dialog = MemoDialog(view.board, self.database_path, view.board.notes[0].memo)
+        self.addCleanup(dialog.hide)
+        dialog.open()
         self.app.processEvents()
-        view.time_input.setFocus()
-        view.time_input.selectAll()
-        QTest.keyClicks(view.time_input, "11:30")
-        self.assertTrue(view.time_input.hasFocus())
-        self.assertEqual(view.time_input.text(), "11:30")
+        dialog.time_input.setFocus()
+        dialog.time_input.selectAll()
+        QTest.keyClicks(dialog.time_input, "11:30")
+        self.assertTrue(dialog.time_input.hasFocus())
+        self.assertEqual(dialog.time_input.text(), "11:30")
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel) as prompt:
             self.assertFalse(window.close())
         prompt.assert_called_once()
         self.assertTrue(window.isVisible())
-        self.assertEqual(view.time_input.text(), "11:30")
-        self.assertEqual(view.editor.toPlainText(), "Study")
+        self.assertEqual(dialog.time_input.text(), "11:30")
+        self.assertEqual(dialog.editor.body(), "Study")
         rows = list_schedule_memos(self.database_path, original.date(), original.date())
         self.assertEqual(rows[0][2], original)
         window.hide()
@@ -322,65 +312,72 @@ class ScheduleCalendarTests(unittest.TestCase):
     def test_invalid_input_blocks_save_and_keeps_draft_for_correction(self) -> None:
         original = datetime(2026, 2, 28, 9, 30)
         memo_id = create_schedule_memo(self.database_path, "Original", original)
-        self.view.show()
-        self.addCleanup(self.view.hide)
-        self.view.calendar.setSelectedDate(QDate(2026, 2, 28))
-        self.view.schedule_list.setCurrentRow(0)
-        self.app.processEvents()
-        self.view.editor.setPlainText("Draft")
-        field = self.view.date_input
+        dialog = self.dialog(list_board_memos(self.database_path)[0])
+        dialog.editor.setPlainText("Draft")
+        field = dialog.date_input
         field.setFocus()
         field.selectAll()
         QTest.keyClicks(field, "2026-02-30")
         self.assertEqual(field.text(), "2026-02-30")
         with (
             patch.object(QMessageBox, "warning") as warning,
-            patch("mydesk.memos.update_schedule_memo") as write,
+            patch("mydesk.memo_board.edit_board_memo") as write,
         ):
-            QTest.mouseClick(self.buttons["Save"], Qt.MouseButton.LeftButton)
+            QTest.mouseClick(dialog.submit, Qt.MouseButton.LeftButton)
         warning.assert_called_once()
         self.assertIn("valid date", warning.call_args.args[2])
         write.assert_not_called()
         self.assertEqual(field.text(), "2026-02-30")
-        self.assertEqual(self.view.editor.toPlainText(), "Draft")
+        self.assertEqual(dialog.editor.body(), "Draft")
         rows = list_schedule_memos(self.database_path, original.date(), original.date())
         self.assertEqual(rows, [(memo_id, "Original", original)])
         field.setText("2028-02-29")
-        self.buttons["Save"].click()
-        self.assertEqual(self.view.schedule_list.item(0).text(), "09:30  Draft")
+        dialog.submit.click()
+        self.assertEqual(list_board_memos(self.database_path)[0].scheduled_at, datetime(2028, 2, 29, 9, 30))
 
     def test_body_only_edit_preserves_seconds_and_picker_changes_the_date(self) -> None:
         original = datetime(2026, 12, 31, 9, 30, 45)
-        memo_id = create_schedule_memo(self.database_path, "Study", original)
-        self.view.refresh()
-        self.view.schedule_list.setCurrentRow(0)
-        self.app.processEvents()
-        self.view.editor.setPlainText("Edited")
-        self.buttons["Save"].click()
+        memo_id = create_schedule_memo(self.database_path, "Study", original, color="sky")
+        before = list_board_memos(self.database_path)[0]
+        dialog = self.dialog(before)
+        dialog.editor.setPlainText("Edited")
+        dialog.submit.click()
         rows = list_schedule_memos(self.database_path, original.date(), original.date())
         self.assertEqual(rows, [(memo_id, "Edited", original)])
-        self.view.date_picker.clicked.emit(self.next_day)
-        self.assertEqual(self.view.date_input.text(), "2027-01-01")
-        self.assertTrue(self.view._has_unsaved_changes())
-        self.assertEqual(self.calendar.selectedDate(), self.old_day)
+        dialog = self.dialog(list_board_memos(self.database_path)[0])
+        dialog.date_picker.calendar.clicked.emit(self.next_day)
+        self.assertEqual(dialog.date_input.text(), "2027-01-01")
+        dialog.submit.click()
+        moved = list_board_memos(initialize_storage(self.database_path.parent))[0]
+        self.assertEqual(moved.scheduled_at, datetime(2027, 1, 1, 9, 30, 45))
+        self.assertEqual((moved.posted_on, moved.color), (before.posted_on, "sky"))
+        dialog = self.dialog(moved)
+        dialog.schedule.setChecked(False)
+        dialog.submit.click()
+        cleared = list_board_memos(self.database_path)[0]
+        self.assertIsNone(cleared.scheduled_at)
+        self.assertEqual(cleared.intended_date, date(2027, 1, 1))
+        dialog = self.dialog(cleared)
+        dialog.schedule.setChecked(True)
+        dialog.time_input.setText("00:00")
+        dialog.submit.click()
+        self.assertEqual(list_board_memos(self.database_path)[0].scheduled_at, datetime(2027, 1, 1))
 
     def test_stale_window_cannot_edit_or_delete_replacement(self) -> None:
         when = datetime(2026, 12, 31, 9)
         old = create_schedule_memo(self.database_path, "Study", when)
-        self.view.refresh()
-        self.view.schedule_list.setCurrentRow(0)
-        self.app.processEvents()
+        dialog = self.dialog(list_board_memos(self.database_path)[0])
         delete_schedule_memo(self.database_path, old)
         replacement = create_schedule_memo(self.database_path, "Study", when)
-        self.view.editor.insertPlainText("Changed")
+        dialog.editor.insertPlainText("Changed")
         with patch.object(QMessageBox, "warning") as warning:
-            self.buttons["Save"].click()
+            dialog.submit.click()
             warning.assert_called_once()
             self.assertIn("no longer available", warning.call_args.args[2])
-            self.assertIn("Changed", self.view.editor.toPlainText())
+            self.assertIn("Changed", dialog.editor.body())
             warning.reset_mock()
             with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-                self.buttons["Delete"].click()
+                dialog._delete()
             warning.assert_called_once()
             self.assertIn("no longer available", warning.call_args.args[2])
         self.assertNotEqual(replacement, old)

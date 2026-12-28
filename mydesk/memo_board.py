@@ -1,8 +1,8 @@
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
     QButtonGroup, QCalendarWidget, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -13,37 +13,90 @@ from PySide6.QtWidgets import (
 from .sticky import LINE_WIDTH, MAX_LINES, PAPER, PaperPeel, StickyEditor, StickyNote
 from .storage import (
     Memo, StorageError, create_schedule_memo, create_text_memo, delete_schedule_memo,
-    delete_text_memo, list_board_memos, list_posting_dates, list_removed_memos, remove_memo,
-    restore_memo, update_schedule_memo, update_text_memo,
+    delete_text_memo, edit_board_memo, list_board_memos, list_intended_dates, list_removed_memos,
+    remove_memo, restore_memo,
 )
 
 
 def tear_off(database_path: Path, note: StickyNote, surface: QWidget) -> PaperPeel | None:
     """Commit before taking the snapshot. A failed removal leaves the live note alone."""
+    if not note.isEnabled() or surface.findChild(PaperPeel):
+        return None
     try:
         remove_memo(database_path, note.memo.id, scheduled=note.memo.scheduled_at is not None)
     except StorageError as error:
         QMessageBox.warning(note, "Could not tear off memo", str(error))
         return None
-    return PaperPeel(note, surface)
+    peel = PaperPeel(note, surface)
+    note.setEnabled(False)
+    return peel
 
 
-def event_time(day: str, clock: str, saved: datetime | None) -> datetime:
+def intended_date(day: str) -> date:
     try:
         value = date.fromisoformat(day)
         if day != value.isoformat() or value < date(1752, 9, 14):
             raise ValueError
     except ValueError as error:
         raise ValueError("Enter a valid date in YYYY-MM-DD format.") from error
+    return value
+
+
+def event_time(day: date, clock: str, saved: datetime | None) -> datetime:
     try:
         time = datetime.strptime(clock, "%H:%M").time()
         if clock != time.strftime("%H:%M"):
             raise ValueError
     except ValueError as error:
         raise ValueError("Enter a valid time in 24-hour HH:MM format.") from error
-    if saved and saved.date() == value and saved.strftime("%H:%M") == clock:
-        return saved
-    return datetime.combine(value, time)
+    if saved and saved.strftime("%H:%M") == clock:
+        time = saved.time()
+    return datetime.combine(day, time)
+
+
+class DatePicker(QToolButton):
+    picked = Signal(QDate)
+
+    def __init__(self, database_path: Path) -> None:
+        super().__init__()
+        self.database_path = database_path
+        self.setObjectName("pickDate")
+        self.setText("Calendar")
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.calendar = QCalendarWidget()
+        self.calendar.setAccessibleName("Intended dates")
+        self.calendar.setDateRange(QDate(1752, 9, 14), QDate(9999, 12, 31))
+        self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        menu = QMenu(self)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(self.calendar)
+        menu.addAction(action)
+        self.setMenu(menu)
+        menu.aboutToShow.connect(self.mark_dates)
+        self.calendar.currentPageChanged.connect(self.mark_dates)
+        self.calendar.clicked.connect(self._pick)
+        self.calendar.activated.connect(self._pick)
+
+    def _pick(self, day: QDate) -> None:
+        self.menu().close()
+        self.picked.emit(day)
+
+    def mark_dates(self) -> None:
+        year, month = self.calendar.yearShown(), self.calendar.monthShown()
+        try:
+            days = list_intended_dates(
+                self.database_path, date(year, month, 1), date(year, month, monthrange(year, month)[1])
+            )
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not read intended dates", str(error))
+            return
+        self.calendar.setDateTextFormat(QDate(), QTextCharFormat())
+        marker = QTextCharFormat()
+        marker.setFontWeight(QFont.Weight.Bold)
+        marker.setForeground(QColor("#21665f"))
+        marker.setToolTip("Memos for this date")
+        for day in days:
+            self.calendar.setDateTextFormat(QDate(day.year, day.month, day.day), marker)
 
 
 class MemoDialog(QDialog):
@@ -52,6 +105,7 @@ class MemoDialog(QDialog):
         self.database_path = database_path
         self.memo = memo
         self.saved_id = None
+        self.saved_day = None
         self.setWindowTitle("Edit Memo" if memo else "Create Memo")
         self.setStyleSheet("""
             QDialog { background: #f6f2e9; color: #233b39; }
@@ -79,24 +133,37 @@ class MemoDialog(QDialog):
         self.editor.load_body(memo.body if memo else "")
         self.editor.setMinimumSize(400, 250 if self.editor.legacy else 236)
         self.editor.setAccessibleName("Memo text")
-        self.schedule = QCheckBox("Schedule an event")
         event = memo.scheduled_at if memo else None
+        day = memo.intended_date if memo else date.today()
+        self.original_day = day.isoformat() if day else ""
+        self.date_input = QLineEdit(self.original_day)
+        self.date_input.setPlaceholderText("Undated" if not day else "YYYY-MM-DD")
+        self.date_input.setAccessibleName("Intended date")
+        self.date_picker = DatePicker(database_path)
+        self.date_picker.picked.connect(lambda selected: self.date_input.setText(selected.toPython().isoformat()))
+        self.date_picker.menu().aboutToShow.connect(self._sync_picker)
+        dates = QHBoxLayout()
+        dates.addWidget(QLabel("For"))
+        dates.addWidget(self.date_input, stretch=1)
+        self.today_button = QPushButton("Today")
+        self.tomorrow_button = QPushButton("Tomorrow")
+        for offset, button in enumerate((self.today_button, self.tomorrow_button)):
+            button.clicked.connect(lambda checked=False, days=offset: self._set_day(days))
+            dates.addWidget(button)
+        dates.addWidget(self.date_picker)
+
+        self.schedule = QCheckBox("Event time")
         self.schedule.setChecked(event is not None)
-        self.schedule.setEnabled(memo is None)
-        self.schedule.setVisible(memo is None or event is not None)
-        self.date_input = QLineEdit((event or datetime.now()).strftime("%Y-%m-%d"))
         self.time_input = QLineEdit((event or datetime.now()).strftime("%H:%M"))
-        self.date_input.setAccessibleName("Event date")
         self.time_input.setAccessibleName("Event time")
-        fields = QWidget()
-        row = QHBoxLayout(fields)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(QLabel("Event date"))
-        row.addWidget(self.date_input)
-        row.addWidget(QLabel("Time"))
-        row.addWidget(self.time_input)
-        self.schedule.toggled.connect(fields.setVisible)
-        fields.setVisible(event is not None)
+        self.time_input.setPlaceholderText("HH:MM")
+        self.time_input.setFixedWidth(94)
+        self.time_input.setVisible(event is not None)
+        self.schedule.toggled.connect(self.time_input.setVisible)
+        time_row = QHBoxLayout()
+        time_row.addWidget(self.schedule)
+        time_row.addWidget(self.time_input)
+        time_row.addStretch()
 
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -123,14 +190,24 @@ class MemoDialog(QDialog):
         layout.addLayout(swatches)
         layout.addWidget(self.editor)
         layout.addWidget(self.status)
-        layout.addWidget(self.schedule)
-        layout.addWidget(fields)
+        layout.addLayout(dates)
+        layout.addLayout(time_row)
         layout.addLayout(actions)
         self.colors.buttonToggled.connect(self._change_paper)
         self.editor.layout_changed.connect(self._validate)
         self._change_paper()
         self._validate()
         self.editor.setFocus()
+
+    def _set_day(self, offset: int) -> None:
+        self.date_input.setText((date.today() + timedelta(days=offset)).isoformat())
+
+    def _sync_picker(self) -> None:
+        try:
+            day = intended_date(self.date_input.text())
+        except ValueError:
+            return
+        self.date_picker.calendar.setSelectedDate(QDate(day.year, day.month, day.day))
 
     @property
     def legacy(self) -> bool:
@@ -166,20 +243,20 @@ class MemoDialog(QDialog):
             return
         body, color = self._body(), self._color()
         try:
+            day = None
+            if self.original_day or self.date_input.text() or self.schedule.isChecked():
+                day = intended_date(self.date_input.text())
             event = None
-            if self.schedule.isChecked():
-                event = event_time(self.date_input.text(), self.time_input.text(),
-                                   self.memo.scheduled_at if self.memo else None)
+            if day and self.schedule.isChecked():
+                event = event_time(day, self.time_input.text(), self.memo.scheduled_at if self.memo else None)
             if self.memo:
-                if event:
-                    update_schedule_memo(self.database_path, self.memo.id, body, event, color=color)
-                else:
-                    update_text_memo(self.database_path, self.memo.id, body, color=color)
+                edit_board_memo(self.database_path, self.memo.id, body, color, day, event)
                 self.saved_id = self.memo.id
             elif event:
                 self.saved_id = create_schedule_memo(self.database_path, body, event, color=color)
             else:
-                self.saved_id = create_text_memo(self.database_path, body, color=color)
+                self.saved_id = create_text_memo(self.database_path, body, color=color, intended_on=day)
+            self.saved_day = day
         except (ValueError, StorageError) as error:
             QMessageBox.warning(self, "Could not save memo", str(error))
             return
@@ -203,9 +280,9 @@ class MemoDialog(QDialog):
         changed = self.editor.document().isModified() or self.schedule.isChecked() != bool(
             self.memo and self.memo.scheduled_at
         ) or self._color() != (self.memo.color if self.memo else "butter")
+        changed |= self.date_input.text() != self.original_day
         if self.memo and self.memo.scheduled_at:
-            event = self.memo.scheduled_at
-            changed |= self.date_input.text() != event.date().isoformat() or self.time_input.text() != event.strftime("%H:%M")
+            changed |= self.time_input.text() != self.memo.scheduled_at.strftime("%H:%M")
         if changed:
             buttons = QMessageBox.StandardButton
             if QMessageBox.warning(self, "Unsaved memo", "Discard your unsaved memo changes?",
@@ -215,36 +292,21 @@ class MemoDialog(QDialog):
 
 
 class MemoBoard(QWidget):
-    changed = Signal()
-
     def __init__(self, database_path: Path) -> None:
         super().__init__()
         self.database_path = database_path
-        self.posted_on = None
+        self.intended_on = None
         self.undated = False
         self.notes = []
-        self.date_button = QToolButton()
-        self.date_button.setObjectName("pickDate")
-        self.date_button.setText("Posting date")
-        self.date_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.calendar = QCalendarWidget()
-        self.calendar.setAccessibleName("Posting dates")
-        self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
-        menu = QMenu(self.date_button)
-        action = QWidgetAction(menu)
-        action.setDefaultWidget(self.calendar)
-        menu.addAction(action)
-        self.date_button.setMenu(menu)
-        menu.aboutToShow.connect(self._mark_dates)
-        self.calendar.currentPageChanged.connect(self._mark_dates)
-        self.calendar.clicked.connect(self._pick_date)
-        self.calendar.activated.connect(self._pick_date)
+        self.date_button = DatePicker(database_path)
+        self.calendar = self.date_button.calendar
+        self.date_button.picked.connect(self._pick_date)
 
         filters = QHBoxLayout()
         filters.addWidget(self.date_button)
         self.filters = QButtonGroup(self)
         self.filter_buttons = {}
-        for label in ("All", "Today", "Undated"):
+        for label in ("All", "Today", "Tomorrow", "Undated"):
             button = QPushButton(label)
             self.filter_buttons[label] = button
             button.setCheckable(True)
@@ -270,7 +332,8 @@ class MemoBoard(QWidget):
         self.create_button = QPushButton("Create Memo")
         self.create_button.setProperty("role", "primary")
         self.create_button.clicked.connect(lambda: self.open_memo())
-        self.notice = QLabel()
+        self.notice = QLabel("Peel a corner to remove a memo. Restore within 14 days.")
+        self.notice.setWordWrap(True)
         footer = QHBoxLayout()
         footer.addWidget(self.notice, stretch=1)
         footer.addWidget(self.create_button)
@@ -280,25 +343,9 @@ class MemoBoard(QWidget):
         layout.addWidget(self.scroll, stretch=1)
         layout.addLayout(footer)
 
-    def _mark_dates(self) -> None:
-        year, month = self.calendar.yearShown(), self.calendar.monthShown()
-        try:
-            days = list_posting_dates(self.database_path, date(year, month, 1),
-                                      date(year, month, monthrange(year, month)[1]))
-        except StorageError as error:
-            QMessageBox.warning(self, "Could not read posting dates", str(error))
-            return
-        self.calendar.setDateTextFormat(QDate(), QTextCharFormat())
-        marker = QTextCharFormat()
-        marker.setFontWeight(QFont.Weight.Bold)
-        marker.setForeground(QColor("#21665f"))
-        marker.setToolTip("Memos posted on this date")
-        for day in days:
-            self.calendar.setDateTextFormat(QDate(day.year, day.month, day.day), marker)
-
     def _pick_date(self, day: QDate) -> None:
-        self.date_button.menu().close()
-        self.posted_on = day.toPython()
+        self.calendar.setSelectedDate(day)
+        self.intended_on = day.toPython()
         self.undated = False
         self.date_button.setText(day.toString("yyyy-MM-dd"))
         self.filters.setExclusive(False)
@@ -308,17 +355,21 @@ class MemoBoard(QWidget):
         self.refresh()
 
     def _filter(self, name: str) -> None:
-        self.posted_on = date.today() if name == "Today" else None
+        self.intended_on = None
+        if name in ("Today", "Tomorrow"):
+            self.intended_on = date.today() + timedelta(days=1 if name == "Tomorrow" else 0)
+            self.calendar.setSelectedDate(QDate.fromString(self.intended_on.isoformat(), "yyyy-MM-dd"))
         self.undated = name == "Undated"
-        self.date_button.setText("Posting date")
+        self.date_button.setText("Calendar")
         self.refresh()
 
     def refresh(self) -> None:
         try:
-            memos = list_board_memos(self.database_path, posted_on=self.posted_on, undated=self.undated)
+            memos = list_board_memos(self.database_path, intended_on=self.intended_on, undated=self.undated)
         except StorageError as error:
             QMessageBox.warning(self, "Could not load memos", str(error))
             return
+        self.date_button.mark_dates()
         for note in self.notes:
             self.grid.removeWidget(note)
             note.hide()
@@ -328,7 +379,7 @@ class MemoBoard(QWidget):
             note = StickyNote(memo, tear_off=self.tear_off)
             note.clicked.connect(lambda checked=False, item=memo: self.open_memo(item))
             self.notes.append(note)
-        self.empty.setText("No memos for this date" if self.posted_on else "No memos here yet")
+        self.empty.setText("No memos for this date" if self.intended_on else "No memos here yet")
         self.empty.setVisible(not memos)
         self.scroll.setVisible(bool(memos))
         self._arrange()
@@ -352,19 +403,24 @@ class MemoBoard(QWidget):
             peel.setMask(viewport.rect().translated(origin - peel.pos()))
             self.notice.setText("Restore from the rubbish bin within 14 days.")
             self.refresh()
-            self.changed.emit()
             peel.raise_()
 
     def open_memo(self, memo: Memo | None = None) -> None:
         dialog = MemoDialog(self, self.database_path, memo)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            if memo is None:
-                self.filter_buttons["Today"].click()
+            day = dialog.saved_day
+            if dialog.saved_id is None:
+                self.notice.setText("Restore from the rubbish bin within 14 days.")
+                self.refresh()
+            elif day and (memo is None or self.undated or (self.intended_on and day != self.intended_on)):
+                if day == date.today():
+                    self.filter_buttons["Today"].click()
+                elif day == date.today() + timedelta(days=1):
+                    self.filter_buttons["Tomorrow"].click()
+                else:
+                    self._pick_date(QDate(day.year, day.month, day.day))
             else:
                 self.refresh()
-                if dialog.saved_id is None:
-                    self.notice.setText("Restore from the rubbish bin within 14 days.")
-            self.changed.emit()
             for note in self.notes:
                 if note.memo.id == dialog.saved_id:
                     note.setFocus()

@@ -220,3 +220,18 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Regression suite | Pass | All 88 automated tests passed, including six lifecycle tests, the editor resize test and the v4 upgrade test. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Timing and verification limits** MyDesk checks expiry once a minute and on startup. A closed application removes expired rows when it next launches. A restore attempt checks the exact deadline. The live Chinese IME candidate selection check remains open. The Windows captures are in `build/dev006b-checks/screenshots`.
+
+## DEV-006C — Unified memo scheduling and paper corners
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Automated tests used temporary databases. Native Windows checks used exposed Qt windows, simulated mouse and keyboard input and disposable sample memos.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v6 and preservation (`SYS-02`, `NFR-04`) | Pass | Fresh initialization and upgrades from v1–v5 preserved existing fields, counters and unrelated records. A failure after adding the new column rolled back each upgrade. A native Windows startup upgraded v5 and a second process reopened the database with one verified backup. The original long undated memo, event seconds, bin entry and notebook survived. |
+| Intended dates (`MEM-01`–`MEM-03`) | Pass | Checked Today, Tomorrow, historical leap days, future dates, All and Undated. Existing events appeared on their scheduled days. Older text memos used known posting dates. Creating while browsing another day focused the new note on its chosen day. Both Windows calendar popups marked active dates in bold. |
+| Editing and validation (`SYS-03`, `NFR-04`) | Pass | Moving an event from December to January retained 09:30:45, the original posting date and color. Clearing Event time retained the intended day. Adding midnight worked. Invalid dates and times preserved drafts without writing. Canceling navigation or close preserved date-only and focused-time changes. |
+| Paper corner and retention | Pass | Hover lifted the corner and leaving restored it. A body click opened the editor. Clicking the corner removed the note without opening the editor. Dragging out canceled removal. Tab and Space activated the corner. Repeated removal during the peel was ignored. Failed writes produced no animation. Removal cleared the date filter and marker. Restoration recovered the original metadata. Expiration and stale requests passed regression checks. |
+| Layout | Pass | At 100% and 150% scaling, checked the board at 680 × 450, 900 × 580 and 1100 × 660 logical pixels. Filters and Create Memo stayed within bounds, with no horizontal scrolling. The dialog's date and time controls and actions fit at both scales. |
+| Full regression suite | Pass | All 93 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** The unified board, creation dialog and lifted corner are in `build/dev006c-checks/screenshots`. The live Chinese IME candidate selection check remains open. Existing manual audio and offline checks remain listed under DEV-005.

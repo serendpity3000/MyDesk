@@ -16,6 +16,12 @@ With a workspace-local CPython distribution, use its executable to create `.venv
 
 On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a `documents` subdirectory. Later launches use the same location. A startup dialog explains storage errors and databases that require a newer MyDesk version. For manual checks with disposable data, point `LOCALAPPDATA` to a temporary directory in a dedicated PowerShell session before launching MyDesk from that session.
 
+## Memos and Schedule
+
+Open **Create Memo** to write a note for today, tomorrow or a day you select in **Calendar**. Check **Event time** to add a time. Moving an event to another day keeps its time. Clear the checkbox to keep just the date. The board highlights days with active notes in bold. Use **Undated** for older notes with no known date.
+
+Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. You can restore the note from **Rubbish bin** for 14 days.
+
 ## Focus mode
 
 Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings.

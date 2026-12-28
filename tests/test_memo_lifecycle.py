@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QPoint, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
@@ -40,6 +40,8 @@ class MemoLifecycleTests(unittest.TestCase):
         self.assertEqual(storage.list_text_memos(db), [])
         self.assertEqual(storage.list_schedule_memos(db, event.date(), event.date()), [])
         self.assertEqual(storage.list_posting_dates(db, date.today(), date.today()), [])
+        self.assertEqual(storage.list_intended_dates(db, date.min, date.max), [])
+        self.assertEqual(storage.list_board_memos(db, intended_on=event.date()), [])
         for entry in storage.list_removed_memos(db):
             self.assertEqual(entry.removed_at, self.now)
             self.assertEqual(entry.expires_at - datetime.fromtimestamp(self.now / 1e6, entry.expires_at.tzinfo),
@@ -129,17 +131,17 @@ class MemoLifecycleTests(unittest.TestCase):
         self.assertEqual(storage.list_text_memos(self.db), [(key, "Original")])
         self.assertEqual(storage.list_removed_memos(self.db), [])
 
-    def test_tear_off_and_restore_update_both_calendars_and_allow_navigation(self) -> None:
+    def test_tear_off_and_restore_update_calendar_and_allow_navigation(self) -> None:
         event = datetime(2026, 12, 29, 14, 30)
         key = storage.create_schedule_memo(self.db, "Room 204", event, color="sage")
         window = self.open_window()
         corner = window.desk.memo_corner
         view = window.memo_view
         window.navigation_buttons.button(1).click()
-        view.show_schedule()
         day = QDate(2026, 12, 29)
-        view.calendar.setSelectedDate(day)
-        self.assertEqual(view.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
+        view.board.calendar.setSelectedDate(day)
+        view.board._pick_date(day)
+        self.assertEqual(view.board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
         window.navigation_buttons.button(0).click()
         corner.notes[0].tear_button.click()
         self.assertEqual(corner.notes, [])
@@ -149,22 +151,74 @@ class MemoLifecycleTests(unittest.TestCase):
         window.navigation_buttons.button(1).click()
         self.assertIs(window.pages.currentWidget(), view)
         self.assertEqual(view.board.notes, [])
-        self.assertEqual(view.schedule_list.count(), 0)
-        self.assertNotEqual(view.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
+        self.assertNotEqual(view.board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
         view.board.calendar.setSelectedDate(QDate.currentDate())
-        view.board._mark_dates()
+        view.board.date_button.mark_dates()
         self.assertNotEqual(view.board.calendar.dateTextFormat(QDate.currentDate()).fontWeight(), QFont.Weight.Bold)
         view.bin_button.click()
         self.assertEqual(view.bin.entries[0].memo.id, key)
         restore, = [button for button in view.bin.findChildren(QPushButton) if button.text() == "Restore"]
         restore.click()
         self.assertEqual(view.bin.entries, [])
-        self.assertEqual(view.schedule_list.count(), 1)
-        self.assertEqual(view.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
+        self.assertEqual(len(view.board.notes), 1)
+        view.board.calendar.setSelectedDate(day)
+        self.assertEqual(view.board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
         view.board_button.click()
         self.assertEqual(view.board.notes[0].memo.color, "sage")
+        self.assertEqual(view.board.notes[0].memo.scheduled_at, event)
         view.board.notes[0].tear_button.click()
         self.assertEqual(view.board.notes, [])
         QTest.qWait(360)
         self.assertEqual(view.board.findChildren(PaperPeel), [])
         self.assertEqual(corner.findChildren(PaperPeel), [])
+
+    def test_hover_lifts_the_corner_and_leaving_restores_it(self) -> None:
+        storage.create_text_memo(self.db, "Hover")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        board = window.memo_view.board
+        note = board.notes[0]
+        button = board.create_button
+        QTest.mouseMove(window.windowHandle(), button.mapTo(window, button.rect().center()))
+        QTest.qWait(30)
+        resting = note.grab().toImage()
+        QTest.mouseMove(window.windowHandle(), note.mapTo(window, note.rect().center()))
+        QTest.qWait(30)
+        self.assertTrue(note.underMouse())
+        self.assertNotEqual(note.grab().toImage(), resting)
+        QTest.mouseMove(window.windowHandle(), button.mapTo(window, button.rect().center()))
+        QTest.qWait(30)
+        self.assertEqual(note.grab().toImage(), resting)
+
+    def test_paper_corner_has_separate_keyboard_and_mouse_actions(self) -> None:
+        first = storage.create_text_memo(self.db, "First")
+        second = storage.create_text_memo(self.db, "Second")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        board = window.memo_view.board
+        note = board.notes[0]
+        corner = note.tear_button
+        self.assertEqual(corner.text(), "")
+        self.assertTrue(corner.accessibleName())
+        self.assertIn("14 days", corner.toolTip())
+        self.assertIs(note.childAt(corner.geometry().center()), corner)
+        with patch.object(board, "open_memo") as edit:
+            QTest.mouseClick(note, Qt.MouseButton.LeftButton, pos=note.rect().center())
+            edit.assert_called_once_with(note.memo)
+            edit.reset_mock()
+            QTest.mousePress(corner, Qt.MouseButton.LeftButton)
+            QTest.mouseRelease(corner, Qt.MouseButton.LeftButton, pos=QPoint(-1, -1))
+            self.assertEqual(len(board.notes), 2)
+            QTest.mouseClick(corner, Qt.MouseButton.LeftButton)
+            self.assertEqual([item.memo.id for item in board.notes], [first])
+            board.notes[0].tear_button.click()
+            self.assertEqual(len(board.notes), 1)
+            edit.assert_not_called()
+        QTest.qWait(360)
+        remaining = board.notes[0]
+        remaining.setFocus()
+        QTest.keyClick(remaining, Qt.Key.Key_Tab)
+        self.assertTrue(remaining.tear_button.hasFocus())
+        QTest.keyClick(remaining.tear_button, Qt.Key.Key_Space)
+        self.assertEqual(board.notes, [])
+        self.assertEqual({entry.memo.id for entry in storage.list_removed_memos(self.db)}, {first, second})

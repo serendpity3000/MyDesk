@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,12 +22,12 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue((self.data_directory / "documents").is_dir())
 
         expected_columns = {
-            "memos": ["id", "body", "scheduled_at", "color", "posted_on", "removed_at"],
+            "memos": ["id", "body", "scheduled_at", "color", "posted_on", "removed_at", "intended_on"],
             "notebooks": ["id", "title", "body"],
             "documents": ["id", "title", "category", "relative_path", "pending_delete"],
         }
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(SCHEMA_VERSION, 5)
+            self.assertEqual(SCHEMA_VERSION, 6)
             self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             memo_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'memos'")
             self.assertIn("AUTOINCREMENT", memo_schema.fetchone()[0])
@@ -117,6 +118,8 @@ class StorageInitializationTests(unittest.TestCase):
                 database.execute(
                     "CREATE TABLE memos (id INTEGER PRIMARY KEY, body TEXT NOT NULL, scheduled_at TEXT)"
                 )
+            elif version == 5:
+                database.execute(storage.MEMOS_V5_SCHEMA)
             elif version == 4:
                 database.execute(storage.MEMOS_V4_SCHEMA)
             else:
@@ -139,7 +142,9 @@ class StorageInitializationTests(unittest.TestCase):
             database.execute(
                 "INSERT INTO memos (id, body, scheduled_at) VALUES (12, ?, ?)", ("Study\n読書", "2026-12-31T23:59:45")
             )
-            if version == 4:
+            if version == 5:
+                database.execute("UPDATE memos SET removed_at = 123456 WHERE id = 3")
+            if version >= 4:
                 database.execute("UPDATE memos SET color = 'sky', posted_on = '2026-12-20' WHERE id = 12")
             database.execute("INSERT INTO notebooks VALUES (7, 'Notes', 'Saved body')")
             database.execute("INSERT INTO notebooks VALUES (15, 'Empty', '')")
@@ -178,6 +183,26 @@ class StorageInitializationTests(unittest.TestCase):
     def test_v4_upgrade_preserves_records_and_runs_once(self) -> None:
         self._check_upgrade(4)
 
+    def test_v5_upgrade_preserves_records_and_runs_once(self) -> None:
+        self._check_upgrade(5)
+
+    def test_v5_intended_dates_use_event_then_posting_without_rewriting_metadata(self) -> None:
+        self._create_legacy_database(5)
+        with closing(sqlite3.connect(self.database_path)) as db, db:
+            db.execute("INSERT INTO memos (body, posted_on) VALUES ('Posted', '2026-10-01')")
+            db.execute("INSERT INTO memos (body) VALUES ('Undated')")
+        initialize_storage(self.data_directory, allow_upgrade=True)
+        self.assertEqual(storage.list_intended_dates(self.database_path, date.min, date.max),
+                         [date(2026, 10, 1), date(2026, 12, 31)])
+        posted, = storage.list_board_memos(self.database_path, intended_on=date(2026, 10, 1))
+        self.assertEqual(posted.intended_date, posted.posted_on)
+        event, = storage.list_board_memos(self.database_path, intended_on=date(2026, 12, 31))
+        self.assertEqual(event.posted_on, date(2026, 12, 20))
+        self.assertEqual(event.scheduled_at.second, 45)
+        undated, = storage.list_board_memos(self.database_path, undated=True)
+        self.assertEqual(undated.body, "Undated")
+        self.assertTrue(all(memo.intended_on is None for memo in (event, posted, undated)))
+
     def _check_upgrade(self, source_version: int) -> None:
         self._create_legacy_database(source_version)
         original = self._snapshot(self.database_path)
@@ -190,16 +215,16 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue(backups[0].name.startswith(f"mydesk-v{source_version}-"))
         self.assertEqual(self._snapshot(backups[0]), original)
         version, upgraded = self._snapshot(self.database_path)
-        self.assertEqual(version, 5)
+        self.assertEqual(version, 6)
         # Compare the original memo fields separately from the new metadata.
         with closing(sqlite3.connect(self.database_path)) as database:
             self.assertEqual(database.execute(
-                "SELECT id, body, scheduled_at, color, posted_on, removed_at FROM memos ORDER BY id"
+                "SELECT id, body, scheduled_at, color, posted_on, removed_at, intended_on FROM memos ORDER BY id"
             ).fetchall(), [
-                (3, "Text", None, "butter", None, None),
+                (3, "Text", None, "butter", None, 123456 if source_version == 5 else None, None),
                 (12, "Study\n読書", "2026-12-31T23:59:45",
-                 "sky" if source_version == 4 else "butter",
-                 "2026-12-20" if source_version == 4 else None, None),
+                 "sky" if source_version >= 4 else "butter",
+                 "2026-12-20" if source_version >= 4 else None, None, None),
             ])
         rebuilt = ("CREATE TABLE memos ", "INSERT INTO \"memos\" ")
         if source_version < 3:
@@ -221,8 +246,8 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertEqual(storage.create_text_memo(self.database_path, "New"), 13 if source_version == 1 else 43)
         self.assertEqual(storage.create_notebook(self.database_path, "New"), 31 if source_version >= 3 else 16)
 
-    def test_removal_time_failure_rolls_back_every_upgrade_path(self) -> None:
-        for version in (1, 2, 3, 4):
+    def test_intended_date_failure_rolls_back_every_upgrade_path(self) -> None:
+        for version in (1, 2, 3, 4, 5):
             with self.subTest(version=version):
                 self.data_directory = self.data_directory.parent / f"v{version}"
                 self.database_path = self.data_directory / "mydesk.sqlite3"
@@ -233,8 +258,8 @@ class StorageInitializationTests(unittest.TestCase):
                     add_metadata(connection)
                     raise sqlite3.OperationalError("Metadata migration failed")
 
-                add_metadata = storage._add_removal_time
-                with patch.object(storage, "_add_removal_time", side_effect=fail_after_metadata):
+                add_metadata = storage._add_intended_date
+                with patch.object(storage, "_add_intended_date", side_effect=fail_after_metadata):
                     with self.assertRaisesRegex(StorageError, "Metadata migration failed"):
                         initialize_storage(self.data_directory, allow_upgrade=True)
                 self.assertEqual(self._snapshot(self.database_path), original)

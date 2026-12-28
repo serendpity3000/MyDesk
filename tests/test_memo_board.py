@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -182,13 +182,13 @@ class MemoBoardTests(unittest.TestCase):
         QTimer.singleShot(0, create)
         board.create_button.click()
         self.app.processEvents()
-        self.assertEqual(board.posted_on, date.today())
+        self.assertEqual(board.intended_on, date.today())
         self.assertTrue(board.filter_buttons["Today"].isChecked())
         self.assertEqual(board.notes[0].memo.body, "New memo")
         self.assertEqual(board.notes[0].memo.color, "sage")
         self.assertEqual(board.notes[0].memo.posted_on, date.today())
         board.calendar.setSelectedDate(QDate.currentDate())
-        board._mark_dates()
+        board.date_button.mark_dates()
         self.assertEqual(board.calendar.dateTextFormat(QDate.currentDate()).fontWeight(), QFont.Weight.Bold)
         window.navigation_buttons.button(0).click()
         self.assertEqual(corner.notes[0].memo.body, "New memo")
@@ -222,16 +222,47 @@ class MemoBoardTests(unittest.TestCase):
         self.assertEqual(board.notes, [])
         self.assertEqual(list_board_memos(self.db), [])
 
-    def test_schedule_draft_blocks_switch_to_board(self) -> None:
+    def test_date_only_draft_blocks_navigation(self) -> None:
         window = self.open_window()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
-        view.show_schedule()
-        view.schedule_option.setChecked(True)
-        view.editor.insertPlainText("Pending")
-        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
-            view.board_button.click()
-        self.assertTrue(view.schedule_button.isChecked())
-        self.assertEqual(view.editor.body(), "Pending")
-        self.assertTrue(view.editor.document().isModified())
-        self.assertEqual(list_board_memos(self.db), [])
+        dialog = MemoDialog(view.board, self.db)
+        self.addCleanup(dialog.hide)
+        dialog.open()
+        dialog.tomorrow_button.click()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel) as prompt:
+            window.navigation_buttons.button(0).click()
+        prompt.assert_called_once()
+        self.assertIs(window.pages.currentWidget(), view)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.date_input.text(), (date.today() + timedelta(days=1)).isoformat())
+
+    def test_tomorrow_custom_and_undated_filters_and_posting_dates(self) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("INSERT INTO memos (body) VALUES ('Undated')")
+        historical = date(2020, 2, 29)
+        create_text_memo(self.db, "Past", intended_on=historical)
+        board = self.open_window().memo_view.board
+        board.filter_buttons["Undated"].click()
+        self.assertEqual([note.memo.body for note in board.notes], ["Undated"])
+        board.calendar.clicked.emit(QDate(2020, 2, 29))
+        self.assertEqual([note.memo.body for note in board.notes], ["Past"])
+
+        def create():
+            dialog = self.app.activeModalWidget()
+            dialog.editor.setPlainText("Tomorrow")
+            dialog.tomorrow_button.click()
+            dialog.submit.click()
+
+        QTimer.singleShot(0, create)
+        board.create_button.click()
+        tomorrow = date.today() + timedelta(days=1)
+        self.assertTrue(board.filter_buttons["Tomorrow"].isChecked())
+        self.assertEqual(board.intended_on, tomorrow)
+        memo, = list_board_memos(initialize_storage(self.root), intended_on=tomorrow)
+        self.assertEqual((memo.posted_on, memo.scheduled_at), (date.today(), None))
+        self.assertEqual(board.notes[0].memo, memo)
+        board.filter_buttons["Today"].click()
+        self.assertEqual(board.notes, [])
+        board.filter_buttons["All"].click()
+        self.assertEqual(len(board.notes), 3)

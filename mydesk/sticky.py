@@ -2,7 +2,7 @@ from bisect import bisect_left
 from dataclasses import dataclass
 from html import escape
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTextBoundaryFinder, Signal, QTimer, QVariantAnimation
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTextBoundaryFinder, Signal, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit, QPushButton, QWidget
 
@@ -255,21 +255,23 @@ class StickyNote(QPushButton):
         self.lines = []
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(memo.body)
-        event = f"\nScheduled {memo.scheduled_at:%Y-%m-%d %H:%M}" if memo.scheduled_at else ""
-        self.setToolTip(escape(memo.body + event))
+        day = memo.intended_date
+        when = memo.scheduled_at.strftime("%Y-%m-%d %H:%M") if memo.scheduled_at else day or "Undated"
+        self.setToolTip(escape(f"{memo.body}\n{when}"))
         self.setFont(QFont("Segoe UI", 9 if compact else 11))
         self.setObjectName("stickyNote")
         self.tear_button = None
         if tear_off is not None:
-            self.tear_button = QPushButton("Tear Off", self)
-            self.tear_button.setToolTip("Move to the rubbish bin. Restore within 14 days.")
-            self.tear_button.setStyleSheet(
-                "QPushButton { font-size: 8pt; padding: 1px 5px; min-height: 15px;"
-                " background: #fff9e8; color: #76402a; border: 1px solid #ac8763; border-radius: 4px; }"
-                "QPushButton:hover, QPushButton:focus { border-color: #88442c; background: #ffdfbd; }"
-            )
+            self.tear_button = QPushButton(self)
+            self.tear_button.setAccessibleName("Tear off memo")
+            self.tear_button.setAccessibleDescription("Move to the rubbish bin. Restore within 14 days.")
+            self.tear_button.setToolTip("Tear off · Restore from the rubbish bin within 14 days.")
+            self.tear_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.tear_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.tear_button.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
+            self.tear_button.setFixedSize(36, 36)
+            self.tear_button.installEventFilter(self)
             self.tear_button.clicked.connect(lambda: tear_off(self))
-            self.tear_button.adjustSize()
         if not compact:
             # The shared button style sets a minimum height for ordinary controls.
             self.setStyleSheet("QPushButton#stickyNote { padding: 0; border: none; min-height: 232px; }")
@@ -278,8 +280,19 @@ class StickyNote(QPushButton):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         if self.tear_button:
-            self.tear_button.move(self.width() - self.tear_button.width() - 12,
-                                  self.height() - self.tear_button.height() - 10)
+            self.tear_button.move(self.width() - 40, self.height() - 5 - self.tear_button.height())
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.tear_button and event.type() in (
+            QEvent.Type.Enter, QEvent.Type.Leave, QEvent.Type.FocusIn, QEvent.Type.FocusOut,
+        ):
+            self.update()
+        return super().eventFilter(watched, event)
+
+    def hitButton(self, point) -> bool:
+        return super().hitButton(point) and not (
+            self.tear_button and self.tear_button.geometry().contains(point)
+        )
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -295,18 +308,29 @@ class StickyNote(QPushButton):
         gradient.setColorAt(0, color.darker(107))
         gradient.setColorAt(0.16, color)
         gradient.setColorAt(1, color.lighter(104))
-        painter.fillRect(paper, gradient)
         corner = paper.bottomRight()
+        focused = self.tear_button and self.tear_button.hasFocus()
+        lifted = self.tear_button and (self.underMouse() or self.tear_button.underMouse() or focused)
+        fold = 29 if lifted else 12
+        left, top = corner - QPointF(fold, 0), corner - QPointF(0, fold)
+        outline = QPolygonF([paper.topLeft(), paper.topRight(), top, left, paper.bottomLeft()])
+        painter.setBrush(gradient)
+        painter.drawPolygon(outline)
+        tip = corner - QPointF(fold, fold)
+        painter.setBrush(QColor(102, 65, 36, 55))
+        painter.drawPolygon(QPolygonF([left, top, tip + QPointF(2, 5)]))
         painter.setBrush(color.lighter(119))
-        painter.drawPolygon(QPolygonF([corner, corner - QPointF(13, 0), corner - QPointF(0, 13)]))
+        if focused:
+            painter.setPen(QPen(QColor("#18564e"), 2))
+        painter.drawPolygon(QPolygonF([left, top, tip]))
         if self.underMouse() or self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor("#18564e"), 2 if self.hasFocus() else 1))
-            painter.drawRect(paper)
+            painter.drawPolygon(outline)
         painter.setPen(QColor("#303c35"))
         text_area = paper.adjusted(10, 7, -9, -7)
         if self.tear_button:
-            text_area.adjust(0, 0, 0, -self.tear_button.height() - 4)
+            text_area.adjust(0, 0, 0, -24)
         metrics = self.fontMetrics()
         key = (int(text_area.width()), self.font().toString())
         if key != self._layout_key:
@@ -320,8 +344,12 @@ class StickyNote(QPushButton):
             painter.drawLine(center, center + QPointF(0, -3))
             painter.drawLine(center, center + QPointF(3, 0))
             painter.drawText(text_area.adjusted(16, 0, 0, 0), Qt.AlignmentFlag.AlignTop, time)
-            text_area.adjust(0, metrics.height() + 4, 0, 0)
-            painter.setPen(QColor("#303c35"))
+        else:
+            day = self.memo.intended_date
+            painter.setPen(QColor("#47665d"))
+            painter.drawText(text_area, Qt.AlignmentFlag.AlignTop, day.isoformat() if day else "Undated")
+        text_area.adjust(0, metrics.height() + 4, 0, 0)
+        painter.setPen(QColor("#303c35"))
         line_height = metrics.height() + (1 if self.compact else 2)
         count = max(1, min(MAX_LINES, int(text_area.height() / line_height)))
         for index, entry in enumerate(self.lines[:count]):

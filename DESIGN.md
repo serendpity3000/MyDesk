@@ -66,8 +66,8 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 ```text
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
-| [Memo board] [Schedule]                                        |
-| [Posting date] [All] [Today] [Undated]                        |
+| [Memo board] [Rubbish bin]                                    |
+| [Calendar] [All] [Today] [Tomorrow] [Undated]                  |
 |                                                                |
 |   Review notes     Lab meeting       Read chapter 4            |
 |                    30 Dec 14:30                                |
@@ -76,17 +76,17 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 +----------------------------------------------------------------+
 ```
 
-The board displays both types of memo in a scrollable paper grid, newest ID first. Scheduled notes have a small clock and event time. The posting-date picker marks dates containing posts in bold. All includes undated records. Today filters by local posting date. Undated shows records with unknown posting dates. Creating a memo while browsing a previous date switches the board to Today and focuses the new note.
+The board displays a scrollable grid of sticky notes, newest ID first. Each note shows its intended date. Events also show a clock and time. The board and editor share the same calendar, which marks dates with active memos in bold. All includes undated notes. Today, Tomorrow and a selected calendar day filter by intended date. Undated shows notes with no known date.
 
-Create Memo opens a dialog with four paper colors, a text editor, and optional scheduling fields. Click a note to edit it or request confirmed deletion. The dialog keeps the draft open on validation or storage failure. Closing a modified draft prompts for confirmation.
+Create Memo opens a dialog with four paper colors, the text editor, a date selector and an optional Event time checkbox. New notes default to Today even when browsing another day. After creation, the board selects the intended day and focuses the new note. Editing a note that moves outside the current filter follows it to its new day. Clicking the note body opens its editor. Failed validation or storage operations leave the draft open. Closing a modified draft prompts for confirmation.
 
 The editor uses Qt grapheme and line boundaries to measure text against the available width. Whole words move to the next line when needed. An English word wider than a full line can split at a grapheme boundary with a painted hyphen. Chinese text wraps at natural boundaries. The provisional limit is 40 visible characters per line and seven lines for new memos. Explicit blank lines count. Visible hyphens and soft wraps stay out of stored text. Overflow remains editable. Existing long memos retain their full editor. Previews may show an ellipsis when space is limited.
 
-**Rubbish bin.** Tear Off on the Desk and board moves a saved memo into the bin. The editor's Delete action uses the same operation after confirmation. The bin shows the local expiry date and time and offers Restore. Removed notes disappear from the Desk, board, posting-date markers, event list, and schedule calendar. Restore returns the same row with its original content, color, posting date, and event time.
+**Paper corner.** Hovering over a note on the Desk or board lifts its lower-right corner. Press and release inside the corner to move the saved memo to the rubbish bin. The corner has a tooltip, an accessible name and a distinct focus outline. Tab moves from the note to its corner. Space activates the focused control. The editor's Delete action uses the same removal operation after confirmation.
 
-After a successful Tear Off, Qt paints a snapshot above the live notes. A diagonal fold moves from the lower-right corner to the upper-left over 260 ms. The snapshot ignores mouse events and disappears automatically. A failed write leaves the note in place and starts no animation.
+After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal fold moves from the lower-right corner to the upper-left over 260 ms. The surface ignores repeated removal requests during the animation. A failed write leaves the note visible and starts no animation.
 
-The Schedule tab uses event dates to mark the calendar and list the selected day's entries. Rescheduling preserves posting dates and paper colors. Below 790 logical pixels of memo view width, the calendar and the selected day's entries move below the editor. The layout changes direction in place to preserve widgets, draft fields, selections, and keyboard focus.
+**Rubbish bin.** Removed notes disappear from the Desk, board, date filters and calendar markers. The bin shows the local expiry date and time. Restore returns the same row with its original content, color, intended date, posting date and event time.
 
 ### Notebooks
 
@@ -151,32 +151,35 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 
 | P0 table | Fields |
 | --- | --- |
-| `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`, nullable `removed_at`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and posting dates as `YYYY-MM-DD`. |
+| `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`, nullable `removed_at`, nullable `intended_on`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and both dates as `YYYY-MM-DD`. |
 | `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body` as SQLite text. Trim titles and reject blank names. A new notebook starts with an empty body. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v5 and record identity
+### Schema v6 and record identity
 
-Fresh databases start at version 5. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 6. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1, v2, v3, or v4 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1–v5 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
-Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before rebuilding tables.
+Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before changing the schema.
 
-- **v1 to v5** rebuilds both memo and notebook tables with non-reusable IDs before adding memo metadata.
-- **v2 to v5** rebuilds notebooks and retains the existing memo ID counter before adding memo metadata.
-- **v3 to v5** adds the memo columns in place, preserving both ID counters and unrelated tables.
-- **v4 to v5** adds only `removed_at`. All existing memos remain active.
+- **v1 to v6** rebuilds both memo and notebook tables with non-reusable IDs before adding memo metadata.
+- **v2 to v6** rebuilds notebooks and retains the existing memo ID counter before adding memo metadata.
+- **v3 to v6** adds the memo columns in place, preserving both ID counters and unrelated tables.
+- **v4 to v6** adds `removed_at` and `intended_on`. All existing memos remain active.
+- **v5 to v6** adds only nullable `intended_on`. Active and removed records retain their existing fields.
+
+The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
 When upgrading from v1–v3, existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
 
-All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v5 launches skip the migration and backup.
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v6 launches skip the migration and backup.
 
 A null `removed_at` identifies an active memo. Removal sets the UTC timestamp in microseconds since the Unix epoch only if the record is active. Repeated removal cannot extend the retention period. Restore matches both ID and removal timestamp, and checks the deadline inside the write transaction. Only removed memos at least 14 × 24 hours old qualify for permanent deletion. MyDesk checks at startup and every minute while running. If it is closed at expiry, cleanup takes place at the next launch. The bin stops offering restoration at the deadline.
 
-The memo editor compares the visible date and time text with the saved values when checking for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm` before writing. A body-only edit preserves existing seconds. The date picker changes the draft date independently of the calendar's selected day.
+The editor checks the visible date and time text for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm`. Changing the date keeps the existing time down to the second. Changing the displayed time saves the new minute with zero seconds. Clearing Event time removes the timestamp and retains the intended day. A single update saves the body, color, intended day and optional time while preserving the posting date.
 
 ### Notebook editing and future formats
 
