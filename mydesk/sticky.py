@@ -1,49 +1,94 @@
 from bisect import bisect_left
+from dataclasses import dataclass
 from html import escape
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTextBoundaryFinder
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QPolygonF, QTextCursor
-from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+from PySide6.QtCore import QPointF, QRectF, Qt, QTextBoundaryFinder, Signal, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTextCursor
+from PySide6.QtWidgets import QPlainTextEdit, QPushButton, QWidget
 
 from .storage import Memo
 
 
 PAPER = {"butter": "#ffeba3", "sage": "#cee6c4", "peach": "#ffd1b7", "sky": "#cce5f4"}
-LINE_WIDTH = 12
+LINE_WIDTH = 40
 MAX_LINES = 7
 SOFT_BREAK = "\u2028"
 
 
-def wrap_positions(body: str) -> list[int]:
-    """Return UTF-16 offsets, the same units used by Qt's text cursor."""
-    positions = []
-    offset = 0
-    for line in body.split("\n"):
-        finder = QTextBoundaryFinder(QTextBoundaryFinder.BoundaryType.Grapheme, line)
-        count = 0
-        while (end := finder.toNextBoundary()) != -1:
-            if count and count % LINE_WIDTH == 0:
-                positions.append(offset + previous)
-            previous = end
-            count += 1
-        offset += len(line.encode("utf-16-le")) // 2 + 1
-    return positions
+@dataclass(frozen=True)
+class PaperLine:
+    text: str
+    end: int
+    hyphen: bool = False
 
 
-def wrapped_lines(body: str) -> list[str]:
-    data = body.encode("utf-16-le")
-    offsets = [0, *wrap_positions(body), len(data) // 2]
+def _boundaries(text: str, kind: QTextBoundaryFinder.BoundaryType) -> list[int]:
+    finder = QTextBoundaryFinder(kind, text)
+    offsets = []
+    while (position := finder.toNextBoundary()) != -1:
+        offsets.append(position)
+    return offsets
+
+
+def paper_lines(body: str, metrics: QFontMetrics, width: int) -> list[PaperLine]:
+    """Measure logical lines. Offsets use Qt's UTF-16 units, including explicit newlines."""
     lines = []
-    for start, end in zip(offsets, offsets[1:]):
-        lines.extend(data[2 * start:2 * end].decode("utf-16-le").split("\n"))
+    offset = 0
+    for paragraph in body.split("\n"):
+        data = paragraph.encode("utf-16-le")
+        ends = [0, *_boundaries(paragraph, QTextBoundaryFinder.BoundaryType.Grapheme)]
+        boundaries = set(_boundaries(paragraph, QTextBoundaryFinder.BoundaryType.Line))
+        if not paragraph:
+            lines.append(PaperLine("", offset))
+        start = 0
+        while start < len(ends) - 1:
+            def segment(end: int) -> str:
+                return data[2 * ends[start]:2 * ends[end]].decode("utf-16-le")
+
+            stop = start + 1
+            last_break = None
+            while stop < len(ends) and stop - start <= LINE_WIDTH:
+                if metrics.horizontalAdvance(segment(stop).rstrip()) > width:
+                    break
+                if ends[stop] in boundaries:
+                    last_break = stop
+                stop += 1
+            end = max(start + 1, stop - 1)
+            hyphen = False
+            if end < len(ends) - 1:
+                if segment(end + 1)[-1].isspace():
+                    # A separator at the edge belongs to the preceding word.
+                    end += 1
+                elif last_break is not None:
+                    end = last_break
+                else:
+                    # Only a word too long for a fresh line needs a visual hyphen.
+                    left = segment(end)[-1]
+                    right = segment(end + 1)[-1]
+                    hyphen = left.isascii() and left.isalpha() and right.isascii() and right.isalpha()
+                    if hyphen:
+                        while end > start + 1 and (
+                            end - start == LINE_WIDTH or metrics.horizontalAdvance(segment(end) + "-") > width
+                        ):
+                            end -= 1
+            lines.append(PaperLine(segment(end), offset + ends[end], hyphen))
+            start = end
+        offset += ends[-1] + 1
     return lines
 
 
 class StickyEditor(QPlainTextEdit):
     """Use soft line breaks for display and preserve the user's explicit newlines."""
 
+    layout_changed = Signal()
+
     def __init__(self) -> None:
         super().__init__()
+        self._hyphens = []
+        self.line_count = 1
+        self._original = ""
+        self._loaded_text = ""
+        self._verbatim = False
         self.setAccessibleName("Memo text")
         self.legacy = False
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -52,7 +97,7 @@ class StickyEditor(QPlainTextEdit):
         self.textChanged.connect(self._wrap)
 
     def body(self) -> str:
-        if self.legacy:
+        if self._verbatim:
             text = self.toPlainText()
             return self._original if text == self._loaded_text else text
         return self.document().toRawText().replace(SOFT_BREAK, "").replace("\u2029", "\n")
@@ -60,12 +105,15 @@ class StickyEditor(QPlainTextEdit):
     def load_body(self, body: str) -> None:
         self._original = body
         self._loaded_text = body
-        self.legacy = len(wrapped_lines(body)) > MAX_LINES or SOFT_BREAK in body
+        self._verbatim = SOFT_BREAK in body
+        self.legacy = self._verbatim or len(self._lines(body)) > MAX_LINES
+        self._hyphens = []
         self.setLineWrapMode(
-            QPlainTextEdit.LineWrapMode.WidgetWidth if self.legacy else QPlainTextEdit.LineWrapMode.NoWrap
+            QPlainTextEdit.LineWrapMode.WidgetWidth if self._verbatim else QPlainTextEdit.LineWrapMode.NoWrap
         )
         self.setPlainText(body)
         self._loaded_text = self.toPlainText()
+        self._wrap()
         self.document().setModified(False)
 
     def insertFromMimeData(self, source) -> None:
@@ -73,8 +121,37 @@ class StickyEditor(QPlainTextEdit):
         if source.hasText():
             self.insertPlainText(source.text().replace(SOFT_BREAK, "\n"))
 
+    def _lines(self, body: str) -> list[PaperLine]:
+        width = self.viewport().width() - int(2 * self.document().documentMargin()) - 2
+        return paper_lines(body, self.fontMetrics(), max(width, 1))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Wait for Qt to finish sizing the viewport and any scroll bars.
+        QTimer.singleShot(0, self._reflow)
+
+    def _reflow(self) -> None:
+        modified = self.document().isModified()
+        # Only evaluate the saved text for the long-memo exception, never an overflowing draft.
+        self.legacy = self._verbatim or len(self._lines(self._original)) > MAX_LINES
+        self._wrap()
+        self.document().setModified(modified)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self._hyphens:
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(self.palette().text().color())
+        cursor = QTextCursor(self.document())
+        for position in self._hyphens:
+            cursor.setPosition(position)
+            rect = self.cursorRect(cursor)
+            painter.drawText(rect.left(), rect.top() + self.fontMetrics().ascent(), "-")
+
     def _wrap(self) -> None:
-        if self.legacy:
+        if self._verbatim:
+            self.layout_changed.emit()
             return
         raw = self.document().toRawText()
         old = []
@@ -83,8 +160,16 @@ class StickyEditor(QPlainTextEdit):
             if character == SOFT_BREAK:
                 old.append(position)
             position += 2 if ord(character) > 0xFFFF else 1
-        new = [offset + index for index, offset in enumerate(wrap_positions(self.body()))]
+        body = self.body()
+        lines = self._lines(body)
+        self.line_count = len(lines)
+        data = body.encode("utf-16-le")
+        breaks = [line for line in lines[:-1] if data[2 * line.end:2 * line.end + 2] != b"\n\x00"]
+        new = [line.end + index for index, line in enumerate(breaks)]
+        self._hyphens = [position for position, line in zip(new, breaks) if line.hyphen]
         if old == new:
+            self.viewport().update()
+            self.layout_changed.emit()
             return
 
         cursor = self.textCursor()
@@ -113,24 +198,88 @@ class StickyEditor(QPlainTextEdit):
             self.setTextCursor(cursor)
         finally:
             self.blockSignals(False)
+        self.viewport().update()
+        self.layout_changed.emit()
+
+
+class PaperPeel(QWidget):
+    """A mouse-transparent snapshot, independent of the live note and its layout."""
+
+    def __init__(self, note: QWidget, surface: QWidget) -> None:
+        super().__init__(surface)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.move(note.mapTo(surface, note.rect().topLeft()))
+        self.resize(note.size())
+        self.image = note.grab()
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(260)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.valueChanged.connect(self.update_frame)
+        self.animation.finished.connect(self.deleteLater)
+        self.progress = 0.0
+        self.show()
+        self.raise_()
+        self.animation.start()
+
+    def update_frame(self, progress: float) -> None:
+        self.progress = progress
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        extent = (self.width() + self.height()) * (1.0 - self.progress)
+        path = QPainterPath()
+        path.addPolygon(QPolygonF([QPointF(0, 0), QPointF(extent, 0), QPointF(0, extent)]))
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, self.image)
+        painter.setPen(Qt.PenStyle.NoPen)
+        fold = QLinearGradient(extent / 2 - 12, extent / 2 - 12, extent / 2, extent / 2)
+        fold.setColorAt(0, QColor(0, 0, 0, 0))
+        fold.setColorAt(0.6, QColor(100, 67, 34, 65))
+        fold.setColorAt(1, QColor(255, 250, 235, 230))
+        painter.setBrush(fold)
+        painter.drawPolygon(QPolygonF([
+            QPointF(extent, 0), QPointF(0, extent), QPointF(0, extent - 24), QPointF(extent - 24, 0)
+        ]))
 
 
 class StickyNote(QPushButton):
-    def __init__(self, memo: Memo, *, compact: bool = False) -> None:
+    def __init__(self, memo: Memo, *, compact: bool = False, tear_off=None) -> None:
         super().__init__()
         self.memo = memo
         self.compact = compact
-        self.lines = wrapped_lines(memo.body)
+        self._layout_key = None
+        self.lines = []
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(memo.body)
         event = f"\nScheduled {memo.scheduled_at:%Y-%m-%d %H:%M}" if memo.scheduled_at else ""
         self.setToolTip(escape(memo.body + event))
         self.setFont(QFont("Segoe UI", 9 if compact else 11))
         self.setObjectName("stickyNote")
+        self.tear_button = None
+        if tear_off is not None:
+            self.tear_button = QPushButton("Tear Off", self)
+            self.tear_button.setToolTip("Move to the rubbish bin. Restore within 14 days.")
+            self.tear_button.setStyleSheet(
+                "QPushButton { font-size: 8pt; padding: 1px 5px; min-height: 15px;"
+                " background: #fff9e8; color: #76402a; border: 1px solid #ac8763; border-radius: 4px; }"
+                "QPushButton:hover, QPushButton:focus { border-color: #88442c; background: #ffdfbd; }"
+            )
+            self.tear_button.clicked.connect(lambda: tear_off(self))
+            self.tear_button.adjustSize()
         if not compact:
             # The shared button style sets a minimum height for ordinary controls.
-            self.setStyleSheet("QPushButton { padding: 0; border: none; min-height: 208px; }")
-            self.setFixedSize(196, 208)
+            self.setStyleSheet("QPushButton#stickyNote { padding: 0; border: none; min-height: 232px; }")
+            self.setFixedSize(196, 232)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.tear_button:
+            self.tear_button.move(self.width() - self.tear_button.width() - 12,
+                                  self.height() - self.tear_button.height() - 10)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -156,16 +305,13 @@ class StickyNote(QPushButton):
             painter.drawRect(paper)
         painter.setPen(QColor("#303c35"))
         text_area = paper.adjusted(10, 7, -9, -7)
-        font = self.font()
-        metrics = QFontMetrics(font)
-        # Chinese glyphs can be wider than Latin letters at the same point size.
-        if not self.compact:
-            while font.pointSize() > 9 and any(
-                metrics.horizontalAdvance(line) > text_area.width() for line in self.lines[:MAX_LINES]
-            ):
-                font.setPointSize(font.pointSize() - 1)
-                metrics = QFontMetrics(font)
-            painter.setFont(font)
+        if self.tear_button:
+            text_area.adjust(0, 0, 0, -self.tear_button.height() - 4)
+        metrics = self.fontMetrics()
+        key = (int(text_area.width()), self.font().toString())
+        if key != self._layout_key:
+            self.lines = paper_lines(self.memo.body, metrics, key[0])
+            self._layout_key = key
         if self.memo.scheduled_at:
             time = self.memo.scheduled_at.strftime("%m/%d %H:%M" if self.compact else "%Y-%m-%d  %H:%M")
             painter.setPen(QColor("#47665d"))
@@ -178,8 +324,11 @@ class StickyNote(QPushButton):
             painter.setPen(QColor("#303c35"))
         line_height = metrics.height() + (1 if self.compact else 2)
         count = max(1, min(MAX_LINES, int(text_area.height() / line_height)))
-        for index, line in enumerate(self.lines[:count]):
+        for index, entry in enumerate(self.lines[:count]):
+            line = entry.text.rstrip()
             if index == count - 1 and len(self.lines) > count:
                 line += "…"
+            elif entry.hyphen:
+                line += "-"
             line = metrics.elidedText(line, Qt.TextElideMode.ElideRight, int(text_area.width()))
             painter.drawText(QPointF(text_area.x(), text_area.y() + index * line_height + metrics.ascent()), line)

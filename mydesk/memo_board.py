@@ -10,11 +10,22 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-from .sticky import MAX_LINES, PAPER, StickyEditor, StickyNote, wrapped_lines
+from .sticky import LINE_WIDTH, MAX_LINES, PAPER, PaperPeel, StickyEditor, StickyNote
 from .storage import (
     Memo, StorageError, create_schedule_memo, create_text_memo, delete_schedule_memo,
-    delete_text_memo, list_board_memos, list_posting_dates, update_schedule_memo, update_text_memo,
+    delete_text_memo, list_board_memos, list_posting_dates, list_removed_memos, remove_memo,
+    restore_memo, update_schedule_memo, update_text_memo,
 )
+
+
+def tear_off(database_path: Path, note: StickyNote, surface: QWidget) -> PaperPeel | None:
+    """Commit before taking the snapshot. A failed removal leaves the live note alone."""
+    try:
+        remove_memo(database_path, note.memo.id, scheduled=note.memo.scheduled_at is not None)
+    except StorageError as error:
+        QMessageBox.warning(note, "Could not tear off memo", str(error))
+        return None
+    return PaperPeel(note, surface)
 
 
 def event_time(day: str, clock: str, saved: datetime | None) -> datetime:
@@ -66,8 +77,7 @@ class MemoDialog(QDialog):
 
         self.editor = StickyEditor()
         self.editor.load_body(memo.body if memo else "")
-        self.legacy = self.editor.legacy
-        self.editor.setMinimumSize(400, 250 if self.legacy else 236)
+        self.editor.setMinimumSize(400, 250 if self.editor.legacy else 236)
         self.editor.setAccessibleName("Memo text")
         self.schedule = QCheckBox("Schedule an event")
         event = memo.scheduled_at if memo else None
@@ -117,10 +127,14 @@ class MemoDialog(QDialog):
         layout.addWidget(fields)
         layout.addLayout(actions)
         self.colors.buttonToggled.connect(self._change_paper)
-        self.editor.textChanged.connect(self._validate)
+        self.editor.layout_changed.connect(self._validate)
         self._change_paper()
         self._validate()
         self.editor.setFocus()
+
+    @property
+    def legacy(self) -> bool:
+        return self.editor.legacy
 
     def _color(self) -> str:
         return self.colors.checkedButton().text().lower()
@@ -136,7 +150,7 @@ class MemoDialog(QDialog):
 
     def _validate(self) -> None:
         body = self._body()
-        lines = len(wrapped_lines(body))
+        lines = self.editor.line_count
         valid = bool(body.strip()) and (self.legacy or lines <= MAX_LINES)
         self.submit.setEnabled(valid)
         self.status.setStyleSheet("color: #914126;" if lines > MAX_LINES and not self.legacy else "color: #425e58;")
@@ -145,7 +159,7 @@ class MemoDialog(QDialog):
         elif lines > MAX_LINES:
             self.status.setText(f"{lines} lines · Shorten to 7 lines to save. All text is still here.")
         else:
-            self.status.setText(f"{lines} of 7 lines · 12 characters per line")
+            self.status.setText(f"{lines} of 7 lines · Up to {LINE_WIDTH} characters per line")
 
     def _save(self) -> None:
         if not self.submit.isEnabled():
@@ -173,7 +187,8 @@ class MemoDialog(QDialog):
 
     def _delete(self) -> None:
         buttons = QMessageBox.StandardButton
-        if QMessageBox.question(self, "Delete memo", "Delete this memo and any unsaved changes to it?",
+        if QMessageBox.question(self, "Delete memo", "Move this memo to the rubbish bin? "
+                                "You can restore the saved memo for 14 days. Unsaved edits will be discarded.",
                                 buttons.Yes | buttons.Cancel, buttons.Cancel) != buttons.Yes:
             return
         try:
@@ -255,11 +270,15 @@ class MemoBoard(QWidget):
         self.create_button = QPushButton("Create Memo")
         self.create_button.setProperty("role", "primary")
         self.create_button.clicked.connect(lambda: self.open_memo())
+        self.notice = QLabel()
+        footer = QHBoxLayout()
+        footer.addWidget(self.notice, stretch=1)
+        footer.addWidget(self.create_button)
         layout = QVBoxLayout(self)
         layout.addLayout(filters)
         layout.addWidget(self.empty, stretch=1)
         layout.addWidget(self.scroll, stretch=1)
-        layout.addWidget(self.create_button, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(footer)
 
     def _mark_dates(self) -> None:
         year, month = self.calendar.yearShown(), self.calendar.monthShown()
@@ -306,7 +325,7 @@ class MemoBoard(QWidget):
             note.deleteLater()
         self.notes = []
         for memo in memos:
-            note = StickyNote(memo)
+            note = StickyNote(memo, tear_off=self.tear_off)
             note.clicked.connect(lambda checked=False, item=memo: self.open_memo(item))
             self.notes.append(note)
         self.empty.setText("No memos for this date" if self.posted_on else "No memos here yet")
@@ -325,6 +344,17 @@ class MemoBoard(QWidget):
         for index, note in enumerate(self.notes):
             self.grid.addWidget(note, *divmod(index, columns))
 
+    def tear_off(self, note: StickyNote) -> None:
+        peel = tear_off(self.database_path, note, self)
+        if peel is not None:
+            viewport = self.scroll.viewport()
+            origin = viewport.mapTo(self, viewport.rect().topLeft())
+            peel.setMask(viewport.rect().translated(origin - peel.pos()))
+            self.notice.setText("Restore from the rubbish bin within 14 days.")
+            self.refresh()
+            self.changed.emit()
+            peel.raise_()
+
     def open_memo(self, memo: Memo | None = None) -> None:
         dialog = MemoDialog(self, self.database_path, memo)
         if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -332,6 +362,8 @@ class MemoBoard(QWidget):
                 self.filter_buttons["Today"].click()
             else:
                 self.refresh()
+                if dialog.saved_id is None:
+                    self.notice.setText("Restore from the rubbish bin within 14 days.")
             self.changed.emit()
             for note in self.notes:
                 if note.memo.id == dialog.saved_id:
@@ -339,3 +371,56 @@ class MemoBoard(QWidget):
                     self.scroll.ensureWidgetVisible(note)
                     break
         dialog.deleteLater()
+
+
+class RubbishBin(QWidget):
+    restored = Signal()
+
+    def __init__(self, database_path: Path) -> None:
+        super().__init__()
+        self.database_path = database_path
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.empty = QLabel("The rubbish bin is empty.")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Restore a memo within 14 days of removal. Expired memos are permanently deleted."))
+        layout.addWidget(self.empty, stretch=1)
+        layout.addWidget(self.scroll, stretch=1)
+        self.entries = []
+
+    def refresh(self) -> None:
+        try:
+            self.entries = list_removed_memos(self.database_path)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not load rubbish bin", str(error))
+            return
+        paper = QWidget()
+        paper.setObjectName("memoContent")
+        rows = QVBoxLayout(paper)
+        rows.setAlignment(Qt.AlignmentFlag.AlignTop)
+        for entry in self.entries:
+            row = QHBoxLayout()
+            note = StickyNote(entry.memo)
+            note.setEnabled(False)
+            row.addWidget(note)
+            expires = entry.expires_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            row.addWidget(QLabel(f"Expires {expires}"), stretch=1)
+            restore = QPushButton("Restore")
+            restore.setProperty("role", "primary")
+            restore.clicked.connect(lambda checked=False, item=entry: self._restore(item))
+            row.addWidget(restore)
+            rows.addLayout(row)
+        self.scroll.setWidget(paper)
+        self.scroll.setVisible(bool(self.entries))
+        self.empty.setVisible(not self.entries)
+
+    def _restore(self, entry) -> None:
+        try:
+            restore_memo(self.database_path, entry)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not restore memo", str(error))
+        else:
+            self.restored.emit()
+        self.refresh()

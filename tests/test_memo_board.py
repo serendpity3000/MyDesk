@@ -7,12 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QDate, QMimeData, QTimer, Qt
-from PySide6.QtGui import QFont, QInputMethodEvent
+from PySide6.QtGui import QFont, QFontMetrics, QInputMethodEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from mydesk.memo_board import MemoDialog
-from mydesk.sticky import wrapped_lines
+from mydesk.sticky import StickyEditor, paper_lines
 from mydesk.storage import (
     create_schedule_memo, create_text_memo, initialize_storage, list_board_memos,
     list_posting_dates, list_schedule_memos, update_schedule_memo, update_text_memo,
@@ -61,14 +61,14 @@ class MemoBoardTests(unittest.TestCase):
         self.assertEqual(list_board_memos(db, posted_on=posted), [first, second])
 
     def test_legacy_memo_opens_in_full_editor_and_remains_undated(self) -> None:
-        body = "原始内容\n" + "A" * 115 + "\nLast line"
+        body = "原始内容\n" + "A" * 350 + "\nLast line"
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("INSERT INTO memos (body) VALUES (?)", (body,))
         memo, = list_board_memos(self.db, undated=True)
         dialog = MemoDialog(None, self.db, memo)
         self.addCleanup(dialog.deleteLater)
         self.assertTrue(dialog.legacy)
-        self.assertEqual(dialog.editor.toPlainText(), body)
+        self.assertEqual(dialog.editor.body(), body)
         dialog.editor.moveCursor(dialog.editor.textCursor().MoveOperation.End)
         dialog.editor.insertPlainText("!")
         dialog.submit.click()
@@ -77,11 +77,26 @@ class MemoBoardTests(unittest.TestCase):
         self.assertIsNone(saved.posted_on)
 
     def test_graphemes_explicit_breaks_and_exact_limit(self) -> None:
-        self.assertEqual(wrapped_lines("中" * 12 + "a"), ["中" * 12, "a"])
-        self.assertEqual(wrapped_lines("a" * 11 + "e\u0301😀"), ["a" * 11 + "e\u0301", "😀"])
-        self.assertEqual(wrapped_lines("x" * 12 + "\n\nend\n"), ["x" * 12, "", "end", ""])
-        self.assertEqual(len(wrapped_lines("中" * 84)), 7)
-        self.assertEqual(len(wrapped_lines("中" * 85)), 8)
+        metrics = QFontMetrics(QFont("Segoe UI", 12))
+        def lines(text, width=10000):
+            return paper_lines(text, metrics, width)
+
+        self.assertEqual([line.text for line in lines("中" * 40 + "a")], ["中" * 40, "a"])
+        self.assertEqual([line.text for line in lines("a" * 39 + "e\u0301😀")], ["a" * 39 + "e\u0301", "😀"])
+        self.assertEqual([line.text for line in lines("x" * 40 + "\n\nend\n")], ["x" * 40, "", "end", ""])
+        self.assertEqual(len(lines("中" * 280)), 7)
+        self.assertEqual(len(lines("中" * 281)), 8)
+        width = metrics.horizontalAdvance("Hello world ")
+        words = lines("Hello world again", width)
+        self.assertEqual([line.text.strip() for line in words], ["Hello world", "again"])
+        word = "extraordinary" * 5
+        parts = lines(word, width)
+        self.assertTrue(all(line.hyphen for line in parts[:-1]))
+        self.assertFalse(parts[-1].hyphen)
+        self.assertEqual("".join(line.text for line in parts), word)
+        for line in parts:
+            self.assertLessEqual(metrics.horizontalAdvance(line.text + ("-" if line.hyphen else "")), width)
+        self.assertFalse(any(line.hyphen for line in lines("中文输入" * 8, width)))
 
     def test_editor_preserves_ime_commits_and_pasted_overflow(self) -> None:
         dialog = MemoDialog(None, self.db)
@@ -90,27 +105,54 @@ class MemoBoardTests(unittest.TestCase):
         dialog.show()
         self.app.processEvents()
         editor = dialog.editor
-        QTest.keyClicks(editor, "abcdefghijk")
+        QTest.keyClicks(editor, "abc")
         event = QInputMethodEvent()
         event.setCommitString("中文")
         self.app.sendEvent(editor, event)
-        self.assertEqual(editor.toPlainText(), "abcdefghijk中\n文")
-        self.assertEqual(editor.body(), "abcdefghijk中文")
+        self.assertEqual(editor.toPlainText(), "abc中文")
+        self.assertEqual(editor.body(), "abc中文")
         editor.selectAll()
         paste = QMimeData()
-        paste.setText("中" * 85)
+        width = editor.viewport().width() - int(2 * editor.document().documentMargin()) - 2
+        count = min(40, width // editor.fontMetrics().horizontalAdvance("中"))
+        paste.setText("中" * (7 * count + 1))
         editor.insertFromMimeData(paste)
         self.assertFalse(dialog.submit.isEnabled())
         self.assertIn("8 lines", dialog.status.text())
-        self.assertEqual(editor.body(), "中" * 85)
+        self.assertEqual(editor.body(), "中" * (7 * count + 1))
         dialog.submit.click()
         self.assertEqual(list_board_memos(self.db), [])
         QTest.keyClick(editor, Qt.Key.Key_Backspace)
-        self.assertEqual(editor.body(), "中" * 84)
-        self.assertEqual(editor.toPlainText().splitlines(), ["中" * 12] * 7)
+        self.assertEqual(editor.body(), "中" * (7 * count))
+        self.assertEqual(editor.toPlainText().splitlines(), ["中" * count] * 7)
         self.assertTrue(dialog.submit.isEnabled())
         dialog.submit.click()
-        self.assertEqual(list_board_memos(self.db)[0].body, "中" * 84)
+        self.assertEqual(list_board_memos(self.db)[0].body, "中" * (7 * count))
+
+    def test_resize_and_visual_hyphens_preserve_original_and_dirty_state(self) -> None:
+        editor = StickyEditor()
+        self.addCleanup(editor.deleteLater)
+        self.addCleanup(editor.hide)
+        editor.resize(480, 300)
+        editor.show()
+        QTest.qWait(50)
+        body = "extraordinary" * 6 + "\nSecond word"
+        editor.load_body(body)
+        self.assertTrue(editor._hyphens)
+        self.assertNotIn("-", editor.toPlainText())
+        self.assertEqual(editor.body(), body)
+        original_count = editor.line_count
+        editor.resize(170, 300)
+        QTest.qWait(70)
+        self.assertGreater(editor.line_count, original_count)
+        self.assertEqual(editor.body(), body)
+        self.assertFalse(editor.document().isModified())
+        editor.moveCursor(editor.textCursor().MoveOperation.End)
+        editor.insertPlainText("!")
+        editor.resize(490, 300)
+        QTest.qWait(70)
+        self.assertEqual(editor.body(), body + "!")
+        self.assertTrue(editor.document().isModified())
 
     def test_desk_limit_grid_and_history_creation(self) -> None:
         for number in range(6):

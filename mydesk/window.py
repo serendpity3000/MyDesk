@@ -51,6 +51,7 @@ class MainWindow(QMainWindow):
         self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos)
         self.pages.addWidget(self.desk)
         self.memo_view = MemoView(database_path)
+        self.desk.memo_corner.removed.connect(self.memo_view.refresh)
         self.pages.addWidget(self.memo_view)
         self.notebook_view = NotebookView(database_path)
         self.pages.addWidget(self.notebook_view)

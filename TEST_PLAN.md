@@ -203,3 +203,20 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Live Chinese IME | Not Run | Qt events exercised the Windows editor. A manual check with an installed Chinese input method remains open for candidate selection and composition. |
 
 **Review captures** The Desk, board, and creation dialog are saved under `build/dev006a-checks/screenshots`. The screenshots use sample data. The earlier manual audio, native picker, clean offline release, and student usability checks remain open.
+
+## DEV-006B — Sticky Note Interaction and Lifecycle
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases, Qt input events and controlled clock values. Checked native Windows views at 100% and 150% scaling with window sizes of 680 × 450, 900 × 580 and 1100 × 660.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Text layout (`MEM-01`, `SYS-03`) | Pass | Checked measured word breaks, the provisional 40-character ceiling, explicit blank lines, combining characters and Chinese text. Long English words displayed hyphens while the saved text retained the original spelling. Resizing preserved text and the draft's modified state. |
+| Input and existing memos | Pass | Qt preedit and commit events and pasted text preserved Chinese content. The editor blocked an eighth line without discarding the excess. Existing long memo content survived editing and reopening. |
+| Desk and board (`SYS-01`) | Pass | The enlarged upper-left area retained four notes in two rows. Tear Off remained accessible on both surfaces. The board reflowed without horizontal scrolling. |
+| Removal and restoration (`MEM-01`–`MEM-03`, `NFR-04`) | Pass | Removed notes disappeared from active views, counts, posting-date markers and the event calendar. Restoration preserved IDs, text, colors, posting dates and event times. The bin survived restart. Repeated removal, stale edits and an outdated restore request left the current removal timestamp intact. |
+| Retention | Pass | A memo was restorable one microsecond before the 14-day deadline. At the deadline, restoration failed and expired records were permanently deleted. Startup and periodic checks removed only expired bin entries. Active and restored memos survived. |
+| Animation | Pass | The diagonal fold appeared after the removal committed. Navigation to another module worked during the 260 ms animation. A database trigger that rejected the removal left the note visible and produced no animation. |
+| Schema v5 (`SYS-02`) | Pass | Fresh databases used v5. Tested upgrades and transaction rollback from v1–v4, backup verification, unchanged records and preserved counters. A Windows startup upgraded a temporary v4 database and reopened it in another process without a second migration. |
+| Regression suite | Pass | All 88 automated tests passed, including six lifecycle tests, the editor resize test and the v4 upgrade test. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Timing and verification limits** MyDesk checks expiry once a minute and on startup. A closed application removes expired rows when it next launches. A restore attempt checks the exact deadline. The live Chinese IME candidate selection check remains open. The Windows captures are in `build/dev006b-checks/screenshots`.

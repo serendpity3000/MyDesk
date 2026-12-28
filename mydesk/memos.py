@@ -4,7 +4,7 @@ from datetime import date, datetime
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QSignalBlocker, QTime, Qt
+from PySide6.QtCore import QDate, QSignalBlocker, QTime, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
     QBoxLayout,
@@ -27,14 +27,15 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from .memo_board import MemoBoard, event_time
-from .sticky import MAX_LINES, StickyEditor, wrapped_lines
+from .memo_board import MemoBoard, RubbishBin, event_time
+from .sticky import LINE_WIDTH, MAX_LINES, StickyEditor
 from .storage import (
     Memo,
     StorageError,
     create_schedule_memo,
     delete_schedule_memo,
     list_schedule_memos,
+    purge_expired_memos,
     update_schedule_memo,
 )
 from .theme import WorkspaceList
@@ -62,7 +63,7 @@ class MemoView(QWidget):
         self.editor.setAccessibleName("Memo text")
         self.editor.setPlaceholderText("Enter memo text")
         self.line_count = QLabel()
-        self.editor.textChanged.connect(self._update_line_count)
+        self.editor.layout_changed.connect(self._update_line_count)
 
         self.schedule_option = QCheckBox("Schedule")
         self.date_input = QLineEdit()
@@ -170,19 +171,48 @@ class MemoView(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(self.board)
         self.pages.addWidget(self._scroll)
+        self.bin = RubbishBin(database_path)
+        self.bin.restored.connect(self._board_changed)
+        self.pages.addWidget(self.bin)
         self.board_button = QPushButton("Memo board")
         self.schedule_button = QPushButton("Schedule")
+        self.bin_button = QPushButton("Rubbish bin")
         tabs = QHBoxLayout()
-        for button in (self.board_button, self.schedule_button):
+        for button in (self.board_button, self.schedule_button, self.bin_button):
             button.setCheckable(True)
             tabs.addWidget(button)
         tabs.addStretch()
         self.board_button.setChecked(True)
         self.board_button.clicked.connect(self.show_board)
         self.schedule_button.clicked.connect(self.show_schedule)
+        self.bin_button.clicked.connect(self.show_bin)
         layout.addLayout(tabs)
         layout.addWidget(self.pages)
         self._load_memo(None)
+        self.expiry_timer = QTimer(self)
+        self.expiry_timer.timeout.connect(self._expire)
+        self.expiry_timer.start(60_000)
+        self._expire()
+
+    def _expire(self) -> None:
+        try:
+            deleted = purge_expired_memos(self.database_path)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not check the rubbish bin", str(error))
+            return
+        if deleted and self.pages.currentWidget() is self.bin:
+            self.bin.refresh()
+
+    def show_bin(self) -> None:
+        if not self.discard_changes():
+            self.bin_button.setChecked(False)
+            self.schedule_button.setChecked(True)
+            return
+        self.board_button.setChecked(False)
+        self.schedule_button.setChecked(False)
+        self.bin_button.setChecked(True)
+        self.pages.setCurrentWidget(self.bin)
+        self.bin.refresh()
 
     def show_board(self) -> None:
         if not self.discard_changes():
@@ -191,12 +221,14 @@ class MemoView(QWidget):
             return
         self.board_button.setChecked(True)
         self.schedule_button.setChecked(False)
+        self.bin_button.setChecked(False)
         self.pages.setCurrentWidget(self.board)
         self.board.refresh()
 
     def show_schedule(self) -> None:
         self.board_button.setChecked(False)
         self.schedule_button.setChecked(True)
+        self.bin_button.setChecked(False)
         self.pages.setCurrentWidget(self._scroll)
         self._refresh_schedule()
 
@@ -204,14 +236,16 @@ class MemoView(QWidget):
         # An edit on the board may have moved or removed the selected event.
         self._load_memo(None)
         self._refresh_schedule()
+        if self.pages.currentWidget() is self.bin:
+            self.board.refresh()
 
     def _update_line_count(self) -> None:
         if self.editor.legacy:
             self.line_count.setText("Existing long memo · Full text preserved")
             self.line_count.setStyleSheet("")
             return
-        lines = len(wrapped_lines(self.editor.body()))
-        self.line_count.setText(f"{lines} of 7 lines · 12 characters per line")
+        lines = self.editor.line_count
+        self.line_count.setText(f"{lines} of 7 lines · Up to {LINE_WIDTH} characters per line")
         self.line_count.setStyleSheet("color: #914126;" if lines > MAX_LINES else "")
 
     def resizeEvent(self, event) -> None:
@@ -228,6 +262,8 @@ class MemoView(QWidget):
 
     def refresh(self) -> None:
         self.board.refresh()
+        if self.pages.currentWidget() is self.bin:
+            self.bin.refresh()
         self._refresh_schedule()
         if self._loaded_memo is not None:
             item = self.schedule_list.currentItem()
@@ -396,8 +432,8 @@ class MemoView(QWidget):
             scheduled_at = self._schedule_value()
             if not self.schedule_option.isChecked():
                 raise ValueError("Select Schedule to set an event date and time.")
-            if not self.editor.legacy and len(wrapped_lines(body)) > MAX_LINES:
-                raise ValueError("Use up to 7 lines of 12 characters each. Your draft is still available.")
+            if not self.editor.legacy and self.editor.line_count > MAX_LINES:
+                raise ValueError("Use up to 7 lines. Your draft is still available.")
             if memo is None:
                 memo_id = create_schedule_memo(self.database_path, body, scheduled_at)
             else:
@@ -428,7 +464,8 @@ class MemoView(QWidget):
         answer = QMessageBox.question(
             self,
             "Delete memo",
-            "Delete this memo and any unsaved changes to it?",
+            "Move this memo to the rubbish bin? You can restore the saved memo for 14 days. "
+            "Unsaved changes will be discarded.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )

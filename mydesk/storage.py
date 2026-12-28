@@ -4,25 +4,28 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta, timezone
 from itertools import zip_longest
 from pathlib import Path
+from time import time_ns
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+RETENTION_US = 14 * 24 * 60 * 60 * 1_000_000
 MEMO_COLORS = ("butter", "sage", "peach", "sky")
 MEMOS_V2_SCHEMA = """CREATE TABLE memos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL,
     scheduled_at TEXT
 )"""
-MEMOS_SCHEMA = """CREATE TABLE memos (
+MEMOS_V4_SCHEMA = """CREATE TABLE memos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL,
     scheduled_at TEXT,
     color TEXT NOT NULL DEFAULT 'butter' CHECK (color IN ('butter', 'sage', 'peach', 'sky')),
     posted_on TEXT
 )"""
+MEMOS_SCHEMA = MEMOS_V4_SCHEMA.replace("posted_on TEXT", "posted_on TEXT,\n    removed_at INTEGER")
 NOTEBOOKS_SCHEMA = """CREATE TABLE notebooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -60,7 +63,7 @@ def _check_schema(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise StorageError("This database needs a newer version of MyDesk.")
-    if version in (1, 2, 3, SCHEMA_VERSION):
+    if version in (1, 2, 3, 4, SCHEMA_VERSION):
         return version
 
     existing_object = connection.execute(
@@ -118,6 +121,11 @@ def _add_memo_metadata(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE memos ADD COLUMN posted_on TEXT")
 
 
+def _add_removal_time(connection: sqlite3.Connection) -> None:
+    # UTC microseconds since the Unix epoch. All existing memos are active.
+    connection.execute("ALTER TABLE memos ADD COLUMN removed_at INTEGER")
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
@@ -129,7 +137,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
             if version == SCHEMA_VERSION:
                 documents_directory.mkdir(exist_ok=True)
                 return database_path
-            if version in (1, 2, 3) and not allow_upgrade:
+            if version in (1, 2, 3, 4) and not allow_upgrade:
                 raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
 
         documents_directory.mkdir(parents=True, exist_ok=True)
@@ -141,7 +149,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                 if version == 0:
                     for statement in SCHEMA_STATEMENTS:
                         connection.execute(statement)
-                elif version in (1, 2, 3):
+                elif version in (1, 2, 3, 4):
                     if not allow_upgrade:
                         raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
                     _backup_database(database_path, version)
@@ -149,7 +157,9 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                         _migrate_memos(connection)
                     if version < 3:
                         _migrate_notebooks(connection)
-                    _add_memo_metadata(connection)
+                    if version < 4:
+                        _add_memo_metadata(connection)
+                    _add_removal_time(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -187,7 +197,7 @@ def list_board_memos(
     with _data_connection(database_path, "memo") as connection:
         rows = connection.execute(
             """SELECT id, body, scheduled_at, color, posted_on FROM memos
-               WHERE (? IS NULL OR posted_on = ?) AND (NOT ? OR posted_on IS NULL)
+               WHERE removed_at IS NULL AND (? IS NULL OR posted_on = ?) AND (NOT ? OR posted_on IS NULL)
                ORDER BY id DESC LIMIT ?""",
             (day, day, undated, limit),
         ).fetchall()
@@ -204,7 +214,7 @@ def list_board_memos(
 def list_posting_dates(database_path: Path, first_day: date, last_day: date) -> list[date]:
     with _data_connection(database_path, "memo") as connection:
         rows = connection.execute(
-            "SELECT DISTINCT posted_on FROM memos WHERE posted_on BETWEEN ? AND ?",
+            "SELECT DISTINCT posted_on FROM memos WHERE removed_at IS NULL AND posted_on BETWEEN ? AND ?",
             (first_day.isoformat(), last_day.isoformat()),
         ).fetchall()
     try:
@@ -215,13 +225,13 @@ def list_posting_dates(database_path: Path, first_day: date, last_day: date) -> 
 
 def memo_count(database_path: Path) -> int:
     with _data_connection(database_path, "memo") as connection:
-        return connection.execute("SELECT COUNT(*) FROM memos").fetchone()[0]
+        return connection.execute("SELECT COUNT(*) FROM memos WHERE removed_at IS NULL").fetchone()[0]
 
 
 def list_text_memos(database_path: Path) -> list[tuple[int, str]]:
     with _data_connection(database_path, "memo") as connection:
         return connection.execute(
-            "SELECT id, body FROM memos WHERE scheduled_at IS NULL ORDER BY id DESC"
+            "SELECT id, body FROM memos WHERE removed_at IS NULL AND scheduled_at IS NULL ORDER BY id DESC"
         ).fetchall()
 
 
@@ -254,20 +264,87 @@ def update_text_memo(database_path: Path, memo_id: int, body: str, *, color: str
     _validate_memo_body(body)
     with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
-            "UPDATE memos SET body = ?, color = COALESCE(?, color) WHERE id = ? AND scheduled_at IS NULL",
+            """UPDATE memos SET body = ?, color = COALESCE(?, color)
+               WHERE id = ? AND removed_at IS NULL AND scheduled_at IS NULL""",
             (body, _validate_color(color) if color is not None else None, memo_id),
         )
         if updated.rowcount == 0:
             raise StorageError("This text memo is no longer available.")
 
 
-def delete_text_memo(database_path: Path, memo_id: int) -> None:
-    with _data_connection(database_path, "memo") as connection:
-        deleted = connection.execute(
-            "DELETE FROM memos WHERE id = ? AND scheduled_at IS NULL", (memo_id,)
+@dataclass(frozen=True)
+class RemovedMemo:
+    memo: Memo
+    removed_at: int
+
+    @property
+    def expires_at(self) -> datetime:
+        return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
+            microseconds=self.removed_at + RETENTION_US
         )
-        if deleted.rowcount == 0:
-            raise StorageError("This text memo is no longer available.")
+
+
+def _now_us() -> int:
+    return time_ns() // 1000
+
+
+def remove_memo(database_path: Path, memo_id: int, *, scheduled: bool) -> None:
+    with _data_connection(database_path, "memo") as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        updated = connection.execute(
+            """UPDATE memos SET removed_at = ?
+               WHERE id = ? AND removed_at IS NULL AND (scheduled_at IS NOT NULL) = ?""",
+            (_now_us(), memo_id, scheduled),
+        )
+        if not updated.rowcount:
+            raise StorageError("This memo is no longer available. Refresh the board.")
+
+
+def delete_text_memo(database_path: Path, memo_id: int) -> None:
+    remove_memo(database_path, memo_id, scheduled=False)
+
+
+def list_removed_memos(database_path: Path) -> list[RemovedMemo]:
+    with _data_connection(database_path, "memo") as connection:
+        rows = connection.execute(
+            """SELECT id, body, scheduled_at, color, posted_on, removed_at FROM memos
+               WHERE removed_at > ? ORDER BY removed_at DESC, id DESC""",
+            (_now_us() - RETENTION_US,),
+        ).fetchall()
+    try:
+        return [
+            RemovedMemo(Memo(key, body, datetime.fromisoformat(event) if event else None, color,
+                             date.fromisoformat(posted) if posted else None), removed)
+            for key, body, event, color, posted, removed in rows
+        ]
+    except ValueError as error:
+        raise StorageError("A removed memo has an invalid date or time.") from error
+
+
+def _purge_expired(connection: sqlite3.Connection, now: int) -> int:
+    return connection.execute(
+        "DELETE FROM memos WHERE removed_at IS NOT NULL AND removed_at <= ?",
+        (now - RETENTION_US,),
+    ).rowcount
+
+
+def purge_expired_memos(database_path: Path) -> int:
+    with _data_connection(database_path, "memo") as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        return _purge_expired(connection, _now_us())
+
+
+def restore_memo(database_path: Path, entry: RemovedMemo) -> None:
+    with _data_connection(database_path, "memo") as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        now = _now_us()
+        _purge_expired(connection, now)
+        restored = connection.execute(
+            "UPDATE memos SET removed_at = NULL WHERE id = ? AND removed_at = ? AND removed_at > ?",
+            (entry.memo.id, entry.removed_at, now - RETENTION_US),
+        )
+    if not restored.rowcount:
+        raise StorageError("This memo has expired or is no longer in the rubbish bin.")
 
 
 def list_schedule_memos(
@@ -279,7 +356,7 @@ def list_schedule_memos(
     with _data_connection(database_path, "memo") as connection:
         rows = connection.execute(
             """SELECT id, body, scheduled_at FROM memos
-               WHERE scheduled_at BETWEEN ? AND ?
+               WHERE removed_at IS NULL AND scheduled_at BETWEEN ? AND ?
                ORDER BY scheduled_at, id""",
             (start, end),
         ).fetchall()
@@ -312,7 +389,7 @@ def update_schedule_memo(
     with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
             """UPDATE memos SET body = ?, scheduled_at = ?, color = COALESCE(?, color)
-               WHERE id = ? AND scheduled_at IS NOT NULL""",
+               WHERE id = ? AND removed_at IS NULL AND scheduled_at IS NOT NULL""",
             (body, local_time, _validate_color(color) if color is not None else None, memo_id),
         )
         if updated.rowcount == 0:
@@ -320,12 +397,7 @@ def update_schedule_memo(
 
 
 def delete_schedule_memo(database_path: Path, memo_id: int) -> None:
-    with _data_connection(database_path, "memo") as connection:
-        deleted = connection.execute(
-            "DELETE FROM memos WHERE id = ? AND scheduled_at IS NOT NULL", (memo_id,)
-        )
-        if deleted.rowcount == 0:
-            raise StorageError("This schedule memo is no longer available.")
+    remove_memo(database_path, memo_id, scheduled=True)
 
 
 def list_notebooks(database_path: Path) -> list[tuple[int, str]]:

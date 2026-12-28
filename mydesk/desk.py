@@ -1,10 +1,11 @@
 from math import cos
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from .memo_board import tear_off
 from .sticky import StickyNote
 from .storage import StorageError, list_board_memos, memo_count
 
@@ -117,6 +118,8 @@ class DeskButton(QPushButton):
 
 
 class MemoCorner(QWidget):
+    removed = Signal()
+
     def __init__(self, database_path: Path, open_memos) -> None:
         super().__init__()
         self.database_path = database_path
@@ -133,6 +136,10 @@ class MemoCorner(QWidget):
         self.view_all = QPushButton("View all memos")
         self.view_all.clicked.connect(lambda: self.open_memos(None))
         self.grid.addWidget(self.view_all, 2, 0, 1, 2, Qt.AlignmentFlag.AlignCenter)
+        self.notice = QLabel("Restore within 14 days in the rubbish bin.")
+        self.notice.setWordWrap(True)
+        self.notice.hide()
+        self.grid.addWidget(self.notice, 3, 0, 1, 2, Qt.AlignmentFlag.AlignCenter)
         self.empty = QLabel("Your desk is clear")
         self.grid.addWidget(self.empty, 0, 0, 2, 2, Qt.AlignmentFlag.AlignCenter)
 
@@ -154,11 +161,19 @@ class MemoCorner(QWidget):
         self.empty.setVisible(not memos)
         self.view_all.setText(f"View all · {total}" if total > 4 else "Memo board")
         for index, memo in enumerate(memos):
-            note = StickyNote(memo, compact=True)
+            note = StickyNote(memo, compact=True, tear_off=self.tear_off)
             note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             note.clicked.connect(lambda checked=False, item=memo: self.open_memos(item))
             self.grid.addWidget(note, *divmod(index, 2))
             self.notes.append(note)
+
+    def tear_off(self, note: StickyNote) -> None:
+        peel = tear_off(self.database_path, note, self)
+        if peel is not None:
+            self.notice.show()
+            self.refresh()
+            self.removed.emit()
+            peel.raise_()
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -181,10 +196,10 @@ class Desk(QWidget):
         grid.setSpacing(8)
         self.memo_corner = MemoCorner(database_path, open_memos)
         grid.addWidget(self.memo_corner, 0, 0)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        grid.setRowStretch(0, 1)
-        grid.setRowStretch(1, 1)
+        grid.setColumnStretch(0, 6)
+        grid.setColumnStretch(1, 4)
+        grid.setRowStretch(0, 6)
+        grid.setRowStretch(1, 4)
         for position, (title, draw) in enumerate(zip(titles[1:], (_notebook, _folder, _timer)), start=1):
             button = DeskButton(title, draw)
             button.clicked.connect(lambda checked=False, page=position + 1: show_page(page))
