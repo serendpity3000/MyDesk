@@ -186,3 +186,20 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Full regression suite | Pass | All 71 automated tests passed, including the new resize test and the 70 existing cases. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** Five 1080 × 660 PNGs with sample data are in `build/dev006-checks/screenshots`. The captures are local review files. Listening, native file picker, clean offline launch, and student usability checks remain open for system testing.
+
+## DEV-006A — Memo Experience Redesign
+
+**Environment** Windows x64, CPython 3.14.11, PySide6 6.12.1. Used disposable databases, Qt test events, and native Windows window captures. The Windows layout checks used 100% and 150% scaling at 680 × 450, 900 × 580, and 1120 × 660 logical pixels.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Desk and board (`MEM-01`, `SYS-01`) | Pass | With seven memos, the Desk showed the four newest in a 2×2 arrangement. Clicking a scheduled note opened that exact record. View all opened the full scrollable board. The grid reflowed without horizontal scrolling and Create Memo remained accessible. |
+| Posting dates and colors (`SYS-02`) | Pass | The posting calendar marked dates with memos. Creating a sage note while browsing a previous date returned to Today and placed the new note first. Reopening preserved the color, posting date, and text. Changing an event time preserved its posting date and color. |
+| Input limits (`SYS-03`) | Pass | Tested English typing, Qt Chinese preedit and commit events, combining characters, explicit blank lines, and pasted text. An 85-character paste remained intact with Create disabled. Removing one character displayed all seven lines of 12 Chinese characters and enabled Create. Stored text preserved explicit newlines without display-only wraps. |
+| Editing and protection (`MEM-01`, `NFR-04`) | Pass | Canceling discard and deletion preserved edited content. Confirmed deletion removed the record. A long existing memo opened in full and retained its original text after editing. A dirty schedule draft survived resizing and a canceled switch to the board. |
+| Schedule and calendar (`MEM-02`, `MEM-03`) | Pass | A scheduled memo displayed a clock and event time. Editing from the Desk updated the event calendar and preserved the posting day. Existing tests covered canceled calendar changes, invalid event dates and times, preserved seconds, and stale IDs. |
+| Schema v4 (`SYS-02`, `NFR-04`) | Pass | Fresh databases used v4. Tests upgraded v1, v2, and v3, checked verified backups and sequence counters, and forced a rollback after adding metadata on every path. A Windows startup upgraded a temporary v3 database and a second process reopened it without another migration. The long memo, scheduled event, and notebook survived. Existing posts stayed Undated. |
+| Regression suite | Pass | All 80 tests passed, including seven new board tests and two additional migration tests. Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+| Live Chinese IME | Not Run | Qt events exercised the Windows editor. A manual check with an installed Chinese input method remains open for candidate selection and composition. |
+
+**Review captures** The Desk, board, and creation dialog are saved under `build/dev006a-checks/screenshots`. The screenshots use sample data. The earlier manual audio, native picker, clean offline release, and student usability checks remain open.

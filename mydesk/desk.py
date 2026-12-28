@@ -1,8 +1,12 @@
 from math import cos
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+
+from .sticky import StickyNote
+from .storage import StorageError, list_board_memos, memo_count
 
 
 def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5) -> None:
@@ -14,31 +18,6 @@ def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5
 def _shadow(painter: QPainter, rect: QRectF, radius: int = 6) -> None:
     for offset, opacity in ((8, 16), (5, 26), (2, 40)):
         _paper(painter, rect.translated(2, offset), QColor(85, 44, 17, opacity), radius)
-
-
-def _memo_pad(painter: QPainter) -> None:
-    painter.rotate(-7)
-    pad = QRectF(-88, -61, 115, 121)
-    _shadow(painter, pad)
-    _paper(painter, pad, "#d99c4e")
-    _paper(painter, pad.translated(0, -4), "#ffdb7d")
-    _paper(painter, pad.translated(0, -8), "#ffebaa")
-    _paper(painter, QRectF(-54, -75, 47, 15), "#fff6d4")
-    painter.setPen(QPen(QColor("#927442"), 2))
-    for y, length in ((-38, 68), (-23, 82), (-8, 75), (7, 48), (22, 38)):
-        painter.drawLine(-73, y, -73 + length, y)
-    painter.rotate(14)
-    calendar = QRectF(3, -17, 90, 78)
-    _shadow(painter, calendar)
-    _paper(painter, calendar, "#fffdf7")
-    _paper(painter, QRectF(3, -17, 90, 22), "#b64c35")
-    for x in (23, 73):
-        _paper(painter, QRectF(x - 3, -23, 6, 13), "#5b5148")
-    painter.setPen(Qt.PenStyle.NoPen)
-    for row in range(3):
-        for column in range(5):
-            color = "#b64c35" if (row, column) == (1, 2) else "#ddd6c6"
-            _paper(painter, QRectF(15 + 14 * column, 14 + 14 * row, 9, 9), color, 2)
 
 
 def _notebook(painter: QPainter) -> None:
@@ -137,8 +116,59 @@ class DeskButton(QPushButton):
                          Qt.AlignmentFlag.AlignCenter, self.text())
 
 
+class MemoCorner(QWidget):
+    def __init__(self, database_path: Path, open_memos) -> None:
+        super().__init__()
+        self.database_path = database_path
+        self.open_memos = open_memos
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.notes = []
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(2)
+        self.grid.setColumnStretch(0, 1)
+        self.grid.setColumnStretch(1, 1)
+        self.grid.setRowStretch(0, 1)
+        self.grid.setRowStretch(1, 1)
+        self.view_all = QPushButton("View all memos")
+        self.view_all.clicked.connect(lambda: self.open_memos(None))
+        self.grid.addWidget(self.view_all, 2, 0, 1, 2, Qt.AlignmentFlag.AlignCenter)
+        self.empty = QLabel("Your desk is clear")
+        self.grid.addWidget(self.empty, 0, 0, 2, 2, Qt.AlignmentFlag.AlignCenter)
+
+    def refresh(self) -> None:
+        for note in self.notes:
+            self.grid.removeWidget(note)
+            note.hide()
+            note.deleteLater()
+        self.notes.clear()
+        try:
+            memos = list_board_memos(self.database_path, limit=4)
+            total = memo_count(self.database_path) if len(memos) == 4 else len(memos)
+        except StorageError:
+            self.empty.setText("Could not load memos")
+            self.empty.show()
+            self.view_all.setText("Open memo board")
+            return
+        self.empty.setText("Your desk is clear")
+        self.empty.setVisible(not memos)
+        self.view_all.setText(f"View all · {total}" if total > 4 else "Memo board")
+        for index, memo in enumerate(memos):
+            note = StickyNote(memo, compact=True)
+            note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            note.clicked.connect(lambda checked=False, item=memo: self.open_memos(item))
+            self.grid.addWidget(note, *divmod(index, 2))
+            self.notes.append(note)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.open_memos(None)
+        else:
+            super().mouseReleaseEvent(event)
+
+
 class Desk(QWidget):
-    def __init__(self, titles: tuple[str, ...], show_page) -> None:
+    def __init__(self, titles: tuple[str, ...], show_page, database_path: Path, open_memos) -> None:
         super().__init__()
         self.setObjectName("desk")
         layout = QVBoxLayout(self)
@@ -149,7 +179,13 @@ class Desk(QWidget):
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignCenter)
         grid = QGridLayout()
         grid.setSpacing(8)
-        for position, (title, draw) in enumerate(zip(titles, (_memo_pad, _notebook, _folder, _timer))):
+        self.memo_corner = MemoCorner(database_path, open_memos)
+        grid.addWidget(self.memo_corner, 0, 0)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        for position, (title, draw) in enumerate(zip(titles[1:], (_notebook, _folder, _timer)), start=1):
             button = DeskButton(title, draw)
             button.clicked.connect(lambda checked=False, page=position + 1: show_page(page))
             grid.addWidget(button, *divmod(position, 2))

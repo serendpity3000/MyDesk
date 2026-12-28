@@ -1,6 +1,5 @@
 from calendar import monthrange
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import date, datetime
 from html import escape
 from pathlib import Path
@@ -19,37 +18,29 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
 )
 
+from .memo_board import MemoBoard, event_time
+from .sticky import MAX_LINES, StickyEditor, wrapped_lines
 from .storage import (
+    Memo,
     StorageError,
     create_schedule_memo,
-    create_text_memo,
     delete_schedule_memo,
-    delete_text_memo,
     list_schedule_memos,
-    list_text_memos,
     update_schedule_memo,
-    update_text_memo,
 )
 from .theme import WorkspaceList
 
 
 MEMO_ROLE = Qt.ItemDataRole.UserRole
-
-
-@dataclass(frozen=True)
-class Memo:
-    id: int
-    body: str
-    scheduled_at: datetime | None = None
 
 
 class MemoView(QWidget):
@@ -58,21 +49,20 @@ class MemoView(QWidget):
         self.database_path = database_path
         self._loaded_memo: Memo | None = None
 
-        self.memo_list = WorkspaceList()
-        self.memo_list.setAccessibleName("Saved memos")
+        self.board = MemoBoard(database_path)
+        self.board.changed.connect(self._board_changed)
         self.schedule_list = WorkspaceList()
         self.schedule_list.setAccessibleName("Schedule memos for selected date")
         # Wait for Qt to finish the selection before opening a modal dialog.
-        self.memo_list.currentItemChanged.connect(
-            lambda: self._select_memo(self.memo_list), Qt.ConnectionType.QueuedConnection
-        )
         self.schedule_list.currentItemChanged.connect(
             lambda: self._select_memo(self.schedule_list), Qt.ConnectionType.QueuedConnection
         )
 
-        self.editor = QPlainTextEdit()
+        self.editor = StickyEditor()
         self.editor.setAccessibleName("Memo text")
         self.editor.setPlaceholderText("Enter memo text")
+        self.line_count = QLabel()
+        self.editor.textChanged.connect(self._update_line_count)
 
         self.schedule_option = QCheckBox("Schedule")
         self.date_input = QLineEdit()
@@ -121,7 +111,7 @@ class MemoView(QWidget):
         self.calendar.currentPageChanged.connect(self._refresh_schedule)
         self.calendar.selectionChanged.connect(self._change_calendar_date)
 
-        new_button = QPushButton("New memo")
+        new_button = QPushButton("New event")
         new_button.setProperty("role", "primary")
         new_button.clicked.connect(self._new_memo)
         save_button = QPushButton("Save")
@@ -133,13 +123,6 @@ class MemoView(QWidget):
         self.delete_button.setProperty("role", "danger")
         self.delete_button.clicked.connect(self._delete_memo)
 
-        sidebar = QVBoxLayout()
-        sidebar.addWidget(new_button)
-        saved_heading = QLabel("Saved memos")
-        saved_heading.setProperty("role", "heading")
-        sidebar.addWidget(saved_heading)
-        sidebar.addWidget(self.memo_list)
-
         actions = QHBoxLayout()
         actions.addWidget(save_button)
         actions.addWidget(cancel_button)
@@ -147,10 +130,12 @@ class MemoView(QWidget):
         actions.addWidget(self.delete_button)
 
         form = QVBoxLayout()
-        editor_heading = QLabel("Memo text")
+        editor_heading = QLabel("Scheduled memo")
         editor_heading.setProperty("role", "heading")
+        form.addWidget(new_button)
         form.addWidget(editor_heading)
         form.addWidget(self.editor)
+        form.addWidget(self.line_count)
         form.addWidget(self.schedule_option)
         form.addWidget(schedule_fields)
         form.addLayout(actions)
@@ -164,16 +149,12 @@ class MemoView(QWidget):
         schedule.addWidget(self._day_heading)
         schedule.addWidget(self.schedule_list)
 
-        editors = QHBoxLayout()
-        editors.setSpacing(16)
-        editors.addLayout(sidebar, stretch=1)
-        editors.addLayout(form, stretch=2)
         self._calendar_panel = QVBoxLayout()
         self._calendar_panel.addWidget(self.calendar)
         self._calendar_panel.addLayout(schedule, stretch=1)
         self._panels = QHBoxLayout()
         self._panels.setSpacing(16)
-        self._panels.addLayout(editors, stretch=3)
+        self._panels.addLayout(form, stretch=3)
         self._panels.addLayout(self._calendar_panel, stretch=2)
 
         self._content = QWidget()
@@ -186,8 +167,52 @@ class MemoView(QWidget):
         self._scroll.viewport().setAutoFillBackground(False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._scroll)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.board)
+        self.pages.addWidget(self._scroll)
+        self.board_button = QPushButton("Memo board")
+        self.schedule_button = QPushButton("Schedule")
+        tabs = QHBoxLayout()
+        for button in (self.board_button, self.schedule_button):
+            button.setCheckable(True)
+            tabs.addWidget(button)
+        tabs.addStretch()
+        self.board_button.setChecked(True)
+        self.board_button.clicked.connect(self.show_board)
+        self.schedule_button.clicked.connect(self.show_schedule)
+        layout.addLayout(tabs)
+        layout.addWidget(self.pages)
         self._load_memo(None)
+
+    def show_board(self) -> None:
+        if not self.discard_changes():
+            self.board_button.setChecked(False)
+            self.schedule_button.setChecked(True)
+            return
+        self.board_button.setChecked(True)
+        self.schedule_button.setChecked(False)
+        self.pages.setCurrentWidget(self.board)
+        self.board.refresh()
+
+    def show_schedule(self) -> None:
+        self.board_button.setChecked(False)
+        self.schedule_button.setChecked(True)
+        self.pages.setCurrentWidget(self._scroll)
+        self._refresh_schedule()
+
+    def _board_changed(self) -> None:
+        # An edit on the board may have moved or removed the selected event.
+        self._load_memo(None)
+        self._refresh_schedule()
+
+    def _update_line_count(self) -> None:
+        if self.editor.legacy:
+            self.line_count.setText("Existing long memo · Full text preserved")
+            self.line_count.setStyleSheet("")
+            return
+        lines = len(wrapped_lines(self.editor.body()))
+        self.line_count.setText(f"{lines} of 7 lines · 12 characters per line")
+        self.line_count.setStyleSheet("color: #914126;" if lines > MAX_LINES else "")
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -202,20 +227,11 @@ class MemoView(QWidget):
         self._content.setMinimumHeight(540 if narrow else 0)
 
     def refresh(self) -> None:
-        self._refresh_text_memos()
+        self.board.refresh()
         self._refresh_schedule()
         if self._loaded_memo is not None:
-            memo_list = self.schedule_list if self._loaded_memo.scheduled_at else self.memo_list
-            item = memo_list.currentItem()
+            item = self.schedule_list.currentItem()
             self._load_memo(item.data(MEMO_ROLE) if item is not None else None)
-
-    def _refresh_text_memos(self) -> None:
-        try:
-            memos = list_text_memos(self.database_path)
-        except StorageError as error:
-            QMessageBox.warning(self, "Could not load memos", str(error))
-            return
-        self._fill_list(self.memo_list, (Memo(*record) for record in memos))
 
     def _refresh_schedule(self) -> None:
         year, month = self.calendar.yearShown(), self.calendar.monthShown()
@@ -308,27 +324,9 @@ class MemoView(QWidget):
             self.date_input.setText(new_day.toString("yyyy-MM-dd"))
         self._refresh_schedule()
 
-    def _schedule_value(self) -> datetime | None:
-        if not self.schedule_option.isChecked():
-            return None
-        date_text = self.date_input.text()
-        day = QDate.fromString(date_text, "yyyy-MM-dd")
-        if (
-            not day.isValid()
-            or day.toString("yyyy-MM-dd") != date_text
-            or not self.calendar.minimumDate() <= day <= self.calendar.maximumDate()
-        ):
-            raise ValueError("Enter a valid date in YYYY-MM-DD format.")
-
-        time_text = self.time_input.text()
-        clock = QTime.fromString(time_text, "HH:mm")
-        if not clock.isValid() or clock.toString("HH:mm") != time_text:
-            raise ValueError("Enter a valid time in 24-hour HH:mm format.")
-
+    def _schedule_value(self) -> datetime:
         saved = self._loaded_memo.scheduled_at if self._loaded_memo else None
-        if saved and saved.strftime("%Y-%m-%d %H:%M") == f"{date_text} {time_text}":
-            return saved
-        return datetime.combine(day.toPython(), clock.toPython())
+        return event_time(self.date_input.text(), self.time_input.text(), saved)
 
     def _has_unsaved_changes(self) -> bool:
         if self.editor.document().isModified():
@@ -372,12 +370,13 @@ class MemoView(QWidget):
     def _new_memo(self) -> None:
         if self._confirm_discard():
             self._load_memo(None)
+            self.schedule_option.setChecked(True)
             self.editor.setFocus()
 
     def _load_memo(self, memo: Memo | None) -> None:
         self._loaded_memo = memo
-        self.editor.setPlainText(memo.body if memo is not None else "")
-        self.editor.document().setModified(False)
+        self.editor.load_body(memo.body if memo is not None else "")
+        self._update_line_count()
         scheduled_at = memo.scheduled_at if memo is not None else None
         self.schedule_option.setEnabled(memo is None)
         self.schedule_option.setChecked(scheduled_at is not None)
@@ -388,21 +387,18 @@ class MemoView(QWidget):
             self.date_input.setText(self._selected_day.toString("yyyy-MM-dd"))
             self.time_input.setText(QTime.currentTime().toString("HH:mm"))
         self.delete_button.setEnabled(memo is not None)
-        self._restore_list_selection(self.memo_list)
         self._restore_list_selection(self.schedule_list)
 
     def _save_memo(self) -> None:
-        body = self.editor.toPlainText()
         memo = self._loaded_memo
+        body = self.editor.body()
         try:
             scheduled_at = self._schedule_value()
-            if scheduled_at is None:
-                if memo is None:
-                    memo_id = create_text_memo(self.database_path, body)
-                else:
-                    memo_id = memo.id
-                    update_text_memo(self.database_path, memo_id, body)
-            elif memo is None:
+            if not self.schedule_option.isChecked():
+                raise ValueError("Select Schedule to set an event date and time.")
+            if not self.editor.legacy and len(wrapped_lines(body)) > MAX_LINES:
+                raise ValueError("Use up to 7 lines of 12 characters each. Your draft is still available.")
+            if memo is None:
                 memo_id = create_schedule_memo(self.database_path, body, scheduled_at)
             else:
                 memo_id = memo.id
@@ -417,20 +413,12 @@ class MemoView(QWidget):
         self.editor.document().setModified(False)
         self.schedule_option.setEnabled(False)
         self.delete_button.setEnabled(True)
-        if scheduled_at is None:
-            row = self._loaded_row(self.memo_list)
-            item = self.memo_list.item(row) if row >= 0 else QListWidgetItem()
-            self._set_item_memo(item, saved)
-            if row == -1:
-                with QSignalBlocker(self.memo_list):
-                    self.memo_list.insertItem(0, item)
-            self._restore_list_selection(self.memo_list)
-        else:
-            self._selected_day = self._qt_date(scheduled_at.date())
-            with QSignalBlocker(self.calendar):
-                self.calendar.setSelectedDate(self._selected_day)
-                self.calendar.setCurrentPage(scheduled_at.year, scheduled_at.month)
-            self._refresh_schedule()
+        self._selected_day = self._qt_date(scheduled_at.date())
+        with QSignalBlocker(self.calendar):
+            self.calendar.setSelectedDate(self._selected_day)
+            self.calendar.setCurrentPage(scheduled_at.year, scheduled_at.month)
+        self._refresh_schedule()
+        self.board.refresh()
 
     def _delete_memo(self) -> None:
         memo = self._loaded_memo
@@ -448,19 +436,11 @@ class MemoView(QWidget):
             return
 
         try:
-            if memo.scheduled_at is None:
-                delete_text_memo(self.database_path, memo.id)
-            else:
-                delete_schedule_memo(self.database_path, memo.id)
+            delete_schedule_memo(self.database_path, memo.id)
         except StorageError as error:
             QMessageBox.warning(self, "Could not delete memo", str(error))
             return
 
-        if memo.scheduled_at is None:
-            row = self._loaded_row(self.memo_list)
-            if row >= 0:
-                with QSignalBlocker(self.memo_list):
-                    self.memo_list.takeItem(row)
         self._load_memo(None)
-        if memo.scheduled_at is not None:
-            self._refresh_schedule()
+        self._refresh_schedule()
+        self.board.refresh()

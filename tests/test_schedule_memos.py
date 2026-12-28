@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
@@ -135,6 +135,7 @@ class ScheduleCalendarTests(unittest.TestCase):
         self.database_path = initialize_storage(Path(scratch.name) / "Calendar data")
         self.view = MemoView(self.database_path)
         self.addCleanup(self.view.deleteLater)
+        self.view.show_schedule()
         self.calendar = self.view.calendar
         self.old_day = QDate(2026, 12, 31)
         self.next_day = QDate(2027, 1, 1)
@@ -165,6 +166,7 @@ class ScheduleCalendarTests(unittest.TestCase):
         window.show()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
+        view.show_schedule()
         view.calendar.setSelectedDate(self.old_day)
         view.schedule_list.setCurrentRow(0)
         self.app.processEvents()
@@ -196,7 +198,7 @@ class ScheduleCalendarTests(unittest.TestCase):
         self.view.refresh()
         self.assertTrue(self.is_marked(self.old_day))
 
-        self.buttons["New memo"].click()
+        self.buttons["New event"].click()
         self.view.schedule_option.setChecked(True)
         self.assertEqual(self.view.date_input.text(), "2026-12-31")
         self.view.time_input.setText("10:30")
@@ -252,14 +254,24 @@ class ScheduleCalendarTests(unittest.TestCase):
     def test_calendar_browsing_preserves_a_text_memo_draft(self) -> None:
         memo_id = create_text_memo(self.database_path, "Saved text")
         self.view.refresh()
-        self.view.memo_list.setCurrentRow(0)
-        self.app.processEvents()
-        self.view.editor.insertPlainText("Draft edit")
+        self.view.show_board()
+        note = self.view.board.notes[0]
+        self.assertEqual(note.memo.id, memo_id)
+        draft = []
 
-        self.calendar.setSelectedDate(self.next_day)
-        self.assertTrue(self.view.editor.document().isModified())
-        self.assertIn("Draft edit", self.view.editor.toPlainText())
-        self.assertEqual(self.view.memo_list.currentRow(), 0)
+        def browse_calendar():
+            dialog = self.app.activeModalWidget()
+            dialog.editor.insertPlainText("Draft edit")
+            self.calendar.setSelectedDate(self.next_day)
+            draft.append((dialog.editor.document().isModified(), dialog.editor.body()))
+            dialog.reject()
+
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
+            QTimer.singleShot(0, browse_calendar)
+            note.click()
+        self.assertTrue(draft[0][0])
+        self.assertIn("Draft edit", draft[0][1])
+        self.assertIs(self.view.board.notes[0], note)
         self.assertEqual(list_text_memos(self.database_path), [(memo_id, "Saved text")])
 
     def test_date_and_time_controls_reject_impossible_values(self) -> None:
@@ -288,6 +300,7 @@ class ScheduleCalendarTests(unittest.TestCase):
         window.show()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
+        view.show_schedule()
         view.calendar.setSelectedDate(self.old_day)
         view.schedule_list.setCurrentRow(0)
         self.app.processEvents()

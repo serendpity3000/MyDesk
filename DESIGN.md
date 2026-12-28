@@ -34,7 +34,7 @@ The focus module keeps its session state in memory while the application is open
 
 ## 2. Workspace design and wireframes
 
-The Desk uses an oak surface with four original Qt illustrations. Each illustrated object and its label form a single button. The memo pad and calendar, bound notebook, PDF folder, and timer with a music note correspond to the four modules. Qt draws the wood grain and illustrations locally at the current window size.
+The Desk uses an oak surface with three original Qt illustrations for Notebooks, Documents, and Focus. Its upper-left quarter displays the four most recent memos in a two-by-two arrangement. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
 
 The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The notebook shelf retains its spine detail. Long titles and list previews use an ellipsis and a tooltip.
 
@@ -47,8 +47,9 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 |                             MyDesk                             |
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
-|  | Memo pad and calendar  |   | Notebook shelf              |  |
-|  | [Memos and Schedule]   |   | [Notebooks]                 |  |
+|  | [Note]  [Note]         |   | Notebook shelf              |  |
+|  | [Note]  [Note]         |   | [Notebooks]                 |  |
+|  | [View all · 7]         |   |                             |  |
 |  +------------------------+   +-----------------------------+  |
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
@@ -58,29 +59,30 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 +----------------------------------------------------------------+
 ```
 
-Tab moves between the Desk buttons. Space opens the focused module. Inside a module, the top bar links directly to the other views and back to the Desk.
+Tab moves between the Desk buttons. Space opens a focused note or module. Selecting a note opens its editor directly. Selecting the surrounding area opens the board. When more than four memos exist, View all shows the total and opens the complete board. The Desk uses shortened previews when space is limited.
 
 ### Memos and Schedule
 
 ```text
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
-|----------------------------------------------------------------|
-| [New memo]                         | [<] December 2026 [>]     |
-| Memos                              | [Month calendar]          |
-|   Review chapter 3                 |                           |
-|   Lab meeting, Dec 28 at 14:00     | December 28               |
-|                                    | [14:00  Lab meeting]      |
-|------------------------------------+---------------------------|
-| Memo [Lab meeting___________________________________________]  |
-| [x] Schedule    Date [Dec 28, 2026]    Time [14:00]            |
-| [Save] [Cancel] [Delete]                                       |
+| [Memo board] [Schedule]                                        |
+| [Posting date] [All] [Today] [Undated]                        |
+|                                                                |
+|   Review notes     Lab meeting       Read chapter 4            |
+|                    30 Dec 14:30                                |
+|                                                                |
+|                                                  [Create Memo] |
 +----------------------------------------------------------------+
 ```
 
-A scheduled memo marks its date in the calendar. Selecting that date shows its entries, and selecting an entry opens it in the same memo form. An unscheduled memo needs only text. Refresh the list, affected date markers, and selected day after a successful save or deletion.
+The board displays both types of memo in a scrollable paper grid, newest ID first. Scheduled notes have a small clock and event time. The posting-date picker marks dates containing posts in bold. All includes undated records. Today filters by local posting date. Undated shows records with unknown posting dates. Creating a memo while browsing a previous date switches the board to Today and focuses the new note.
 
-Below 790 logical pixels of memo view width, the calendar and the selected day's entries move below the list and editor. The view scrolls vertically when needed. The layout changes direction in place, keeping the same widgets, selected items, draft fields, calendar month, and keyboard focus.
+Create Memo opens a dialog with four paper colors, a text editor, and optional scheduling fields. Click a note to edit it or request confirmed deletion. The dialog keeps the draft open on validation or storage failure. Closing a modified draft prompts for confirmation.
+
+The editor counts user-perceived characters using Qt grapheme boundaries. It wraps after 12 characters and permits seven lines, including explicit blank lines. Display-only breaks stay out of stored text. Typing, committed input method text, and pasted text use the same rules. Overflow remains editable and disables creation until corrected. Existing long memos open in a full editor and retain their content.
+
+The Schedule tab uses event dates to mark the calendar and list the selected day's entries. Rescheduling preserves posting dates and paper colors. Below 790 logical pixels of memo view width, the calendar and the selected day's entries move below the editor. The layout changes direction in place to preserve widgets, draft fields, selections, and keyboard focus.
 
 ### Notebooks
 
@@ -145,24 +147,27 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 
 | P0 table | Fields |
 | --- | --- |
-| `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`. Store scheduled values as local `YYYY-MM-DDTHH:MM:SS` so calendar grouping matches the date entered. |
+| `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and posting dates as `YYYY-MM-DD`. |
 | `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body` as SQLite text. Trim titles and reject blank names. A new notebook starts with an empty body. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v3 and record identity
+### Schema v4 and record identity
 
-Fresh databases start at version 3. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 4. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1 or v2 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1, v2, or v3 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
-Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v1-*.sqlite3` or `mydesk-v2-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before rebuilding tables.
+Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before rebuilding tables.
 
-- **v1 to v3** rebuilds `memos` first, preserving IDs, bodies, and timestamps, then rebuilds `notebooks` with the original IDs, titles, and bodies.
-- **v2 to v3** rebuilds only `notebooks` and retains the existing memo ID counter.
+- **v1 to v4** rebuilds both memo and notebook tables with non-reusable IDs before adding memo metadata.
+- **v2 to v4** rebuilds notebooks and retains the existing memo ID counter before adding memo metadata.
+- **v3 to v4** adds the memo columns in place, preserving both ID counters and unrelated tables.
 
-All rebuilds and the version update commit in one transaction. A failure in either step rolls back the entire upgrade. Later v3 launches skip the migration and backup.
+Existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
+
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v4 launches skip the migration and backup.
 
 The memo editor compares the visible date and time text with the saved values when checking for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm` before writing. A body-only edit preserves existing seconds. The date picker changes the draft date independently of the calendar's selected day.
 
@@ -183,7 +188,7 @@ The following steps are planned for P1.
 
 SQLite and the filesystem commit changes separately. Order the operations so an active document record always has a complete managed file at the point the app reports success. The Documents module owns this sequence. File operations apply only to generated paths resolved inside MyDesk's managed documents directory.
 
-**Import.** Use the existing v3 schema. Acquire a SQLite write lock with `BEGIN IMMEDIATE` before creating any files. Generate a lowercase hexadecimal UUID and create `.mydesk-<uuid>.import` and `.mydesk-<uuid>.part` exclusively. Read the volume and file IDs from the open staging file using `os.fstat`. Write and flush the marker before copying any bytes. The marker contains a single ASCII line, `v1:<uuid>:<volume ID>:<file ID>`, ending in a newline. Both IDs are positive decimal integers.
+**Import.** Use the existing documents table. Acquire a SQLite write lock with `BEGIN IMMEDIATE` before creating any files. Generate a lowercase hexadecimal UUID and create `.mydesk-<uuid>.import` and `.mydesk-<uuid>.part` exclusively. Read the volume and file IDs from the open staging file using `os.fstat`. Write and flush the marker before copying any bytes. The marker contains a single ASCII line, `v1:<uuid>:<volume ID>:<file ID>`, ending in a newline. Both IDs are positive decimal integers.
 
 Flush the copy, validate it with Qt PDF, and close the reader and its explicit `QFile` handle. Rename the copy to `<uuid>.pdf` in the same directory. Windows preserves the file identity across this rename and refuses to overwrite an existing destination. Insert the metadata, commit, then verify and remove the marker. The original stays at its source location.
 

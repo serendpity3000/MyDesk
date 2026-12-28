@@ -9,11 +9,19 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-SCHEMA_VERSION = 3
-MEMOS_SCHEMA = """CREATE TABLE memos (
+SCHEMA_VERSION = 4
+MEMO_COLORS = ("butter", "sage", "peach", "sky")
+MEMOS_V2_SCHEMA = """CREATE TABLE memos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL,
     scheduled_at TEXT
+)"""
+MEMOS_SCHEMA = """CREATE TABLE memos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL,
+    scheduled_at TEXT,
+    color TEXT NOT NULL DEFAULT 'butter' CHECK (color IN ('butter', 'sage', 'peach', 'sky')),
+    posted_on TEXT
 )"""
 NOTEBOOKS_SCHEMA = """CREATE TABLE notebooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -52,7 +60,7 @@ def _check_schema(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise StorageError("This database needs a newer version of MyDesk.")
-    if version in (1, 2, SCHEMA_VERSION):
+    if version in (1, 2, 3, SCHEMA_VERSION):
         return version
 
     existing_object = connection.execute(
@@ -85,7 +93,7 @@ def _backup_database(database_path: Path, version: int) -> None:
 
 def _migrate_memos(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE memos RENAME TO memos_v1")
-    connection.execute(MEMOS_SCHEMA)
+    connection.execute(MEMOS_V2_SCHEMA)
     connection.execute(
         "INSERT INTO memos (id, body, scheduled_at) SELECT id, body, scheduled_at FROM memos_v1"
     )
@@ -101,6 +109,15 @@ def _migrate_notebooks(connection: sqlite3.Connection) -> None:
     connection.execute("DROP TABLE notebooks_old")
 
 
+def _add_memo_metadata(connection: sqlite3.Connection) -> None:
+    # Only new posts have a known creation date. SQLite keeps existing IDs and sequence counters.
+    connection.execute(
+        "ALTER TABLE memos ADD COLUMN color TEXT NOT NULL DEFAULT 'butter' "
+        "CHECK (color IN ('butter', 'sage', 'peach', 'sky'))"
+    )
+    connection.execute("ALTER TABLE memos ADD COLUMN posted_on TEXT")
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
@@ -112,7 +129,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
             if version == SCHEMA_VERSION:
                 documents_directory.mkdir(exist_ok=True)
                 return database_path
-            if version in (1, 2) and not allow_upgrade:
+            if version in (1, 2, 3) and not allow_upgrade:
                 raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
 
         documents_directory.mkdir(parents=True, exist_ok=True)
@@ -124,13 +141,15 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                 if version == 0:
                     for statement in SCHEMA_STATEMENTS:
                         connection.execute(statement)
-                elif version in (1, 2):
+                elif version in (1, 2, 3):
                     if not allow_upgrade:
                         raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
                     _backup_database(database_path, version)
                     if version == 1:
                         _migrate_memos(connection)
-                    _migrate_notebooks(connection)
+                    if version < 3:
+                        _migrate_notebooks(connection)
+                    _add_memo_metadata(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -151,6 +170,54 @@ def _data_connection(
         raise StorageError(f"MyDesk could not access the {resource} database.\n\n{error}") from error
 
 
+@dataclass(frozen=True)
+class Memo:
+    id: int
+    body: str
+    scheduled_at: datetime | None = None
+    color: str = "butter"
+    posted_on: date | None = None
+
+
+def list_board_memos(
+    database_path: Path, *, posted_on: date | None = None, undated: bool = False, limit: int = -1
+) -> list[Memo]:
+    """The board includes both kinds of memo, ordered by creation ID within a date."""
+    day = posted_on.isoformat() if posted_on else None
+    with _data_connection(database_path, "memo") as connection:
+        rows = connection.execute(
+            """SELECT id, body, scheduled_at, color, posted_on FROM memos
+               WHERE (? IS NULL OR posted_on = ?) AND (NOT ? OR posted_on IS NULL)
+               ORDER BY id DESC LIMIT ?""",
+            (day, day, undated, limit),
+        ).fetchall()
+    try:
+        return [
+            Memo(key, body, datetime.fromisoformat(event) if event else None, color,
+                 date.fromisoformat(posted) if posted else None)
+            for key, body, event, color, posted in rows
+        ]
+    except ValueError as error:
+        raise StorageError("A saved memo has an invalid date or time.") from error
+
+
+def list_posting_dates(database_path: Path, first_day: date, last_day: date) -> list[date]:
+    with _data_connection(database_path, "memo") as connection:
+        rows = connection.execute(
+            "SELECT DISTINCT posted_on FROM memos WHERE posted_on BETWEEN ? AND ?",
+            (first_day.isoformat(), last_day.isoformat()),
+        ).fetchall()
+    try:
+        return [date.fromisoformat(day) for day, in rows]
+    except ValueError as error:
+        raise StorageError("A saved memo has an invalid posting date.") from error
+
+
+def memo_count(database_path: Path) -> int:
+    with _data_connection(database_path, "memo") as connection:
+        return connection.execute("SELECT COUNT(*) FROM memos").fetchone()[0]
+
+
 def list_text_memos(database_path: Path) -> list[tuple[int, str]]:
     with _data_connection(database_path, "memo") as connection:
         return connection.execute(
@@ -163,18 +230,32 @@ def _validate_memo_body(body: str) -> None:
         raise ValueError("Enter some memo text before saving.")
 
 
-def create_text_memo(database_path: Path, body: str) -> int:
+def _validate_color(color: str) -> str:
+    if color not in MEMO_COLORS:
+        raise ValueError("Choose one of the available paper colors.")
+    return color
+
+
+def _create_memo(database_path: Path, body: str, scheduled_at: str | None, color: str) -> int:
     _validate_memo_body(body)
     with _data_connection(database_path, "memo") as connection:
-        cursor = connection.execute("INSERT INTO memos (body) VALUES (?)", (body,))
+        cursor = connection.execute(
+            "INSERT INTO memos (body, scheduled_at, color, posted_on) VALUES (?, ?, ?, ?)",
+            (body, scheduled_at, _validate_color(color), date.today().isoformat()),
+        )
         return cursor.lastrowid
 
 
-def update_text_memo(database_path: Path, memo_id: int, body: str) -> None:
+def create_text_memo(database_path: Path, body: str, *, color: str = "butter") -> int:
+    return _create_memo(database_path, body, None, color)
+
+
+def update_text_memo(database_path: Path, memo_id: int, body: str, *, color: str | None = None) -> None:
     _validate_memo_body(body)
     with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
-            "UPDATE memos SET body = ? WHERE id = ? AND scheduled_at IS NULL", (body, memo_id)
+            "UPDATE memos SET body = ?, color = COALESCE(?, color) WHERE id = ? AND scheduled_at IS NULL",
+            (body, _validate_color(color) if color is not None else None, memo_id),
         )
         if updated.rowcount == 0:
             raise StorageError("This text memo is no longer available.")
@@ -217,23 +298,22 @@ def _local_schedule_time(scheduled_at: datetime) -> str:
     return scheduled_at.isoformat(timespec="seconds")
 
 
-def create_schedule_memo(database_path: Path, body: str, scheduled_at: datetime) -> int:
-    _validate_memo_body(body)
-    local_time = _local_schedule_time(scheduled_at)
-    with _data_connection(database_path, "memo") as connection:
-        cursor = connection.execute(
-            "INSERT INTO memos (body, scheduled_at) VALUES (?, ?)", (body, local_time)
-        )
-        return cursor.lastrowid
+def create_schedule_memo(
+    database_path: Path, body: str, scheduled_at: datetime, *, color: str = "butter"
+) -> int:
+    return _create_memo(database_path, body, _local_schedule_time(scheduled_at), color)
 
 
-def update_schedule_memo(database_path: Path, memo_id: int, body: str, scheduled_at: datetime) -> None:
+def update_schedule_memo(
+    database_path: Path, memo_id: int, body: str, scheduled_at: datetime, *, color: str | None = None
+) -> None:
     _validate_memo_body(body)
     local_time = _local_schedule_time(scheduled_at)
     with _data_connection(database_path, "memo") as connection:
         updated = connection.execute(
-            "UPDATE memos SET body = ?, scheduled_at = ? WHERE id = ? AND scheduled_at IS NOT NULL",
-            (body, local_time, memo_id),
+            """UPDATE memos SET body = ?, scheduled_at = ?, color = COALESCE(?, color)
+               WHERE id = ? AND scheduled_at IS NOT NULL""",
+            (body, local_time, _validate_color(color) if color is not None else None, memo_id),
         )
         if updated.rowcount == 0:
             raise StorageError("This schedule memo is no longer available.")

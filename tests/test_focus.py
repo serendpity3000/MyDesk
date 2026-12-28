@@ -69,6 +69,7 @@ class FocusWindowTests(unittest.TestCase):
         notices = QSignalSpy(self.view.session_completed)
         self.view.primary_button.click()
         self.window.navigation_buttons.button(1).click()
+        self.window.memo_view.show_schedule()
         editor = self.window.memo_view.editor
         editor.insertPlainText("Unfinished memo")
         self.now = 65_000_000_000
@@ -76,7 +77,7 @@ class FocusWindowTests(unittest.TestCase):
         self.assertEqual(notices.count(), 1)
         self.assertTrue(self.window.focus_notice.isVisible())
         self.assertEqual(self.window.start_next_button.text(), "Start break")
-        self.assertEqual(editor.toPlainText(), "Unfinished memo")
+        self.assertEqual(editor.body(), "Unfinished memo")
         self.assertEqual(self.window.pages.currentWidget(), self.window.memo_view)
         self.window.start_next_button.click()
         self.assertEqual(self.timer.phase, Phase.BREAK)
@@ -90,7 +91,7 @@ class FocusWindowTests(unittest.TestCase):
         self.assertFalse(self.window.focus_notice.isVisible())
         self.assertEqual(notices.count(), 2)
         self.assertEqual(self.view.primary_button.text(), "Start study")
-        self.assertEqual(editor.toPlainText(), "Unfinished memo")
+        self.assertEqual(editor.body(), "Unfinished memo")
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
             self.window.navigation_buttons.button(4).click()
         self.view.primary_button.click()

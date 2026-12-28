@@ -17,6 +17,7 @@ from .documents import DocumentView
 from .focus import FocusView
 from .memos import MemoView
 from .notebooks import NotebookView
+from .storage import Memo
 from .theme import WORKSPACE_STYLE
 
 
@@ -47,7 +48,8 @@ class MainWindow(QMainWindow):
         self.navigation_buttons = QButtonGroup(self)
 
         self.pages = QStackedWidget()
-        self.pages.addWidget(Desk(MODULE_TITLES, self._show_page))
+        self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos)
+        self.pages.addWidget(self.desk)
         self.memo_view = MemoView(database_path)
         self.pages.addWidget(self.memo_view)
         self.notebook_view = NotebookView(database_path)
@@ -92,6 +94,16 @@ class MainWindow(QMainWindow):
         self.start_next_button.setText(action)
         self.focus_notice.show()
 
+    def _open_memos(self, memo: Memo | None) -> None:
+        self._show_page(1)
+        self.memo_view.show_board()
+        self.memo_view.board.filter_buttons["All"].click()
+        if memo is not None:
+            for note in self.memo_view.board.notes:
+                if note.memo.id == memo.id:
+                    self.memo_view.board.open_memo(note.memo)
+                    break
+
     def _can_leave_page(self) -> bool:
         current = self.pages.currentWidget()
         if current is self.memo_view:
@@ -110,6 +122,8 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         self.navigation.setVisible(index != 0)
         self.navigation_buttons.button(index).setChecked(True)
+        if target_page is self.desk:
+            self.desk.memo_corner.refresh()
         if current_page is not target_page:
             if current_page is self.document_view:
                 self.document_view.close_reader()

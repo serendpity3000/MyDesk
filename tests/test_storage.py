@@ -21,12 +21,12 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue((self.data_directory / "documents").is_dir())
 
         expected_columns = {
-            "memos": ["id", "body", "scheduled_at"],
+            "memos": ["id", "body", "scheduled_at", "color", "posted_on"],
             "notebooks": ["id", "title", "body"],
             "documents": ["id", "title", "category", "relative_path", "pending_delete"],
         }
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(SCHEMA_VERSION, 3)
+            self.assertEqual(SCHEMA_VERSION, 4)
             self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             memo_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'memos'")
             self.assertIn("AUTOINCREMENT", memo_schema.fetchone()[0])
@@ -118,11 +118,14 @@ class StorageInitializationTests(unittest.TestCase):
                     "CREATE TABLE memos (id INTEGER PRIMARY KEY, body TEXT NOT NULL, scheduled_at TEXT)"
                 )
             else:
-                database.execute(storage.MEMOS_SCHEMA)
-            database.execute(
-                "CREATE TABLE notebooks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
-                "body TEXT NOT NULL DEFAULT '')"
-            )
+                database.execute(storage.MEMOS_V2_SCHEMA)
+            if version == 3:
+                database.execute(storage.NOTEBOOKS_SCHEMA)
+            else:
+                database.execute(
+                    "CREATE TABLE notebooks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
+                    "body TEXT NOT NULL DEFAULT '')"
+                )
             database.execute(
                 """CREATE TABLE documents (
                     id INTEGER PRIMARY KEY, title TEXT NOT NULL,
@@ -137,10 +140,13 @@ class StorageInitializationTests(unittest.TestCase):
             database.execute("INSERT INTO notebooks VALUES (7, 'Notes', 'Saved body')")
             database.execute("INSERT INTO notebooks VALUES (15, 'Empty', '')")
             database.execute("INSERT INTO documents VALUES (8, 'PDF', 'Class', 'documents/a.pdf', 1)")
-            if version == 2:
-                # Deleting a high ID leaves a counter that a v2 upgrade must preserve.
+            if version >= 2:
+                # Deleting a high ID leaves a counter that the upgrade must preserve.
                 database.execute("INSERT INTO memos VALUES (42, 'Deleted', NULL)")
                 database.execute("DELETE FROM memos WHERE id = 42")
+            if version == 3:
+                database.execute("INSERT INTO notebooks VALUES (30, 'Deleted', '')")
+                database.execute("DELETE FROM notebooks WHERE id = 30")
             database.execute(f"PRAGMA user_version = {version}")
 
     def _snapshot(self, path: Path) -> tuple[int, list[str]]:
@@ -162,6 +168,9 @@ class StorageInitializationTests(unittest.TestCase):
     def test_v2_upgrade_preserves_records_and_runs_once(self) -> None:
         self._check_upgrade(2)
 
+    def test_v3_upgrade_preserves_records_and_runs_once(self) -> None:
+        self._check_upgrade(3)
+
     def _check_upgrade(self, source_version: int) -> None:
         self._create_legacy_database(source_version)
         original = self._snapshot(self.database_path)
@@ -174,11 +183,18 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue(backups[0].name.startswith(f"mydesk-v{source_version}-"))
         self.assertEqual(self._snapshot(backups[0]), original)
         version, upgraded = self._snapshot(self.database_path)
-        self.assertEqual(version, 3)
-        # Compare every row and every schema definition outside the rebuilt tables.
-        rebuilt = ("CREATE TABLE notebooks ",)
-        if source_version == 1:
-            rebuilt += ("CREATE TABLE memos ",)
+        self.assertEqual(version, 4)
+        # Compare the original memo fields separately from the new metadata.
+        with closing(sqlite3.connect(self.database_path)) as database:
+            self.assertEqual(database.execute(
+                "SELECT id, body, scheduled_at, color, posted_on FROM memos ORDER BY id"
+            ).fetchall(), [
+                (3, "Text", None, "butter", None),
+                (12, "Study\n読書", "2026-12-31T23:59:45", "butter", None),
+            ])
+        rebuilt = ("CREATE TABLE memos ", "INSERT INTO \"memos\" ")
+        if source_version < 3:
+            rebuilt += ("CREATE TABLE notebooks ",)
 
         def preserved_data(dump: list[str]) -> list[str]:
             return [
@@ -194,7 +210,27 @@ class StorageInitializationTests(unittest.TestCase):
         initialize_storage(self.data_directory, allow_upgrade=True)
         self.assertEqual(list(self.data_directory.glob("mydesk-v*.sqlite3")), backups)
         self.assertEqual(storage.create_text_memo(self.database_path, "New"), 13 if source_version == 1 else 43)
-        self.assertEqual(storage.create_notebook(self.database_path, "New"), 16)
+        self.assertEqual(storage.create_notebook(self.database_path, "New"), 31 if source_version == 3 else 16)
+
+    def test_memo_metadata_failure_rolls_back_every_upgrade_path(self) -> None:
+        for version in (1, 2, 3):
+            with self.subTest(version=version):
+                self.data_directory = self.data_directory.parent / f"v{version}"
+                self.database_path = self.data_directory / "mydesk.sqlite3"
+                self._create_legacy_database(version)
+                original = self._snapshot(self.database_path)
+
+                def fail_after_metadata(connection):
+                    add_metadata(connection)
+                    raise sqlite3.OperationalError("Metadata migration failed")
+
+                add_metadata = storage._add_memo_metadata
+                with patch.object(storage, "_add_memo_metadata", side_effect=fail_after_metadata):
+                    with self.assertRaisesRegex(StorageError, "Metadata migration failed"):
+                        initialize_storage(self.data_directory, allow_upgrade=True)
+                self.assertEqual(self._snapshot(self.database_path), original)
+                backup, = self.data_directory.glob(f"mydesk-v{version}-*.sqlite3")
+                self.assertEqual(self._snapshot(backup), original)
 
     def test_failed_migration_rolls_back_schema_and_records(self) -> None:
         self._create_legacy_database(1)
