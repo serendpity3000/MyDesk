@@ -67,6 +67,7 @@ def main() -> int:
 
     window = MainWindow(database_path)
     window.show()
+    window.document_view.recover()
     return app.exec()
 
 

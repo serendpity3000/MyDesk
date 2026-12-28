@@ -116,3 +116,40 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Regression suite | Pass | All 38 unittest cases passed, including the full text memo and calendar suite. The separate Windows memo widget check passed for CRUD, navigation, and unsaved changes. |
 
 **UI verification method** Inspected native Windows Qt window and dialog captures while exercising the controls with Qt test events. Direct desktop interaction was unavailable.
+
+## DEV-004 — Document Management
+
+**Environment** Windows x64, CPython 3.14.11, PySide6 6.12.1. All checks used temporary databases and PDF files. The Windows startup checks used a temporary `LOCALAPPDATA`.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Import and restart (`DOC-01`, `SYS-02`) | Pass | Imported a two-page PDF, moved the original, and reopened the copy in a second Windows process. The saved title and category persisted, and the copy matched the moved original byte for byte. |
+| Organization and reading (`DOC-02`, `DOC-03`) | Pass | Renamed the document, changed its category, filtered the library, and switched through Memos and Notebooks. Windows captures showed the distinct red and blue pages. Previous and Next stopped at the page limits. |
+| Validation (`SYS-03`) | Pass | Windows dialogs reported a damaged PDF and a blank title. Tests rejected unsupported extensions, missing sources, and blank categories. A missing managed copy kept its metadata visible and disabled navigation. |
+| Failed imports (`NFR-04`) | Pass | Simulated a partial copy, rename failure, rejected insert, and blocked SQLite commit. Each left the source intact with no new row or file. An unavailable database preserved the marker and copy for later recovery. |
+| Concurrent and interrupted imports (`NFR-04`) | Pass | Paused a separate process after renaming the copy and before inserting metadata. Recovery reported a busy database and preserved both files. After terminating the importer, recovery removed the uncommitted PDF and marker. Repeating with a successful commit preserved the PDF. Tests also covered a partial copy, a committed marker, and an unrelated unmarked PDF. |
+| Removal and retry (`DOC-02`, `NFR-04`) | Pass | Cancel preserved the copy and row. A Windows file lock produced a warning and Retry removal. Releasing the lock and retrying removed the managed copy and row, leaving the original intact. Startup recovery also completed pending removal after a lock and after a failed final database write. |
+| Identity and path checks (`NFR-04`) | Pass | Reused a document ID and rejected stale rename, category, and deletion requests. Tests protected existing filenames, absolute and traversal paths, unexpected filenames, and a hard link to the original. |
+| Regression suite | Pass | All 52 tests passed, including 14 document tests and the existing memo, calendar, notebook, and storage tests. The separate Windows memo widget check passed. |
+| Password-protected PDF and native file picker | Not Run | The Windows check supplied a temporary filename through the picker call. No encrypted fixture was available. |
+
+**UI verification method** Used Qt test events with the Windows platform plugin and inspected rendered window and dialog captures. Direct desktop interaction was unavailable.
+
+**Recovery limits** A busy database defers cleanup until a later launch. A locked pending copy can also be retried from Documents. Recovery depends on the marker and database records. External changes to managed files and damage within individual PDF pages remain outside these checks.
+
+## DEV-004-FIX — Import ownership and reader lifetime
+
+**Environment** Windows x64, CPython 3.14.11, PySide6 6.12.1. All checks used disposable databases and files. The three review findings reproduced before the fixes.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| BUG-004 — Rename collision | Pass | Created a PDF at the destination immediately before the Windows rename. The import failed, the destination and source remained byte-for-byte intact, and only the staging copy and marker were removed. The database stayed empty after recovery. |
+| BUG-005 — Marker validation | Pass | Empty, unrelated, non-ASCII, truncated, wrong-version, wrong-UUID, and zero-ID records preserved both copies and the marker. A native Windows dialog reported the legacy marker and explained that the files were preserved. |
+| BUG-005 — Identity checks | Pass | The open staging handle and the paths before and after rename returned the same nonzero volume and file IDs. Missing, zero, and negative IDs blocked cleanup. A replacement with identical bytes but a different ID survived recovery. Both copies survived an ambiguous interruption. |
+| Interrupted and committed imports | Pass | Recovery removed verified uncommitted copies before and after rename. A locked marker left after commit was removed on retry while the PDF and row survived. A separate importing process blocked recovery until it exited. Recovery then cleaned up after termination and preserved the PDF after a successful commit. |
+| BUG-006 — Reader lock | Pass | Queued a selection and switched to Notebooks before processing events. The reader stayed closed and Windows allowed a rename. Returning to Documents opened the PDF and enabled page navigation. Windows blocked rename while the reader was active and allowed it after switching to Memos. |
+| Locked removal and regressions | Pass | A Windows lock preserved the pending row and file. Recovery completed removal after release and preserved the source. All 58 tests passed, including 20 document tests and all memo, calendar, notebook, and storage tests. |
+
+**Verification** Ran `.\.venv\Scripts\python.exe -B -m unittest discover -s tests` and exercised the Windows Qt widgets with test events. Inspected the recovery dialog capture. The native file picker and password-protected PDFs remain unverified.
+
+**Recovery limits** Legacy or incomplete markers, ambiguous copies, and unavailable file IDs require inspection. A busy database or locked file can delay cleanup. The database lock coordinates MyDesk instances. External programs can still change a file between verification and removal.

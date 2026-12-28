@@ -1,0 +1,432 @@
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QColor, QPainter, QPdfWriter
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+
+from mydesk import document_files
+from mydesk.document_files import import_pdf, managed_path, recover_documents, retry_removal
+from mydesk.storage import (
+    StorageError,
+    initialize_storage,
+    list_documents,
+    mark_document_for_removal,
+    update_document,
+)
+from mydesk.window import MainWindow
+
+
+def make_pdf(path: Path) -> None:
+    writer = QPdfWriter(str(path))
+    writer.setResolution(72)
+    painter = QPainter(writer)
+    painter.fillRect(20, 20, 300, 200, QColor("red"))
+    writer.newPage()
+    painter.fillRect(20, 20, 300, 200, QColor("blue"))
+    painter.end()
+
+
+class DocumentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(["document-tests", "-platform", "offscreen"])
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="mydesk-documents-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.db = initialize_storage(self.root / "Local data & library")
+        self.folder = self.db.parent / "documents"
+        self.source = self.root / "Study notes.pdf"
+        make_pdf(self.source)
+
+    def test_import_metadata_persistence_and_original_file_safety(self) -> None:
+        original = self.source.read_bytes()
+        document = import_pdf(self.db, self.source)
+        self.assertEqual(document.category, "Uncategorized")
+        copy = managed_path(self.db, document)
+        self.assertEqual(copy.read_bytes(), original)
+        self.assertEqual(list(self.folder.iterdir()), [copy])
+        self.assertNotEqual(copy, self.source)
+        moved = self.source.rename(self.root / "Moved.pdf")
+        update_document(self.db, document, title="Renamed")
+        update_document(self.db, document, category="Course")
+        reopened = initialize_storage(self.db.parent)
+        saved, = list_documents(reopened)
+        self.assertEqual((saved.title, saved.category), ("Renamed", "Course"))
+        self.assertEqual(managed_path(reopened, saved).read_bytes(), original)
+        mark_document_for_removal(reopened, saved)
+        retry_removal(reopened, saved)
+        self.assertEqual(list_documents(reopened), [])
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(moved.read_bytes(), original)
+
+    def test_invalid_inputs_and_missing_source_leave_no_files_or_rows(self) -> None:
+        invalid = self.root / "Invalid.pdf"
+        invalid.write_bytes(b"%PDF-1.7\ntruncated")
+        for source in (invalid, self.root / "Missing.pdf", self.root / "Unsupported.txt"):
+            with self.subTest(source=source), self.assertRaises(StorageError):
+                import_pdf(self.db, source)
+            self.assertEqual(list_documents(self.db), [])
+            self.assertEqual(list(self.folder.iterdir()), [])
+        document = import_pdf(self.db, self.source)
+        with self.assertRaises(ValueError):
+            update_document(self.db, document, title=" ")
+        with self.assertRaises(ValueError):
+            update_document(self.db, document, category="\t")
+        self.assertEqual(list_documents(self.db), [document])
+
+    def test_partial_copy_and_metadata_failure_clean_up(self) -> None:
+        def partial_copy(source, destination):
+            destination.write(source.read(32))
+            raise OSError("Disk full")
+
+        with patch("mydesk.document_files.shutil.copyfileobj", side_effect=partial_copy):
+            with self.assertRaisesRegex(StorageError, "copy"):
+                import_pdf(self.db, self.source)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        with patch.object(Path, "rename", side_effect=OSError("Rename failed")):
+            with self.assertRaisesRegex(StorageError, "save the managed PDF"):
+                import_pdf(self.db, self.source)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.execute(
+                """CREATE TRIGGER fail_import BEFORE INSERT ON documents
+                   BEGIN SELECT RAISE(ABORT, 'Insert failed'); END"""
+            )
+        with self.assertRaisesRegex(StorageError, "Insert failed"):
+            import_pdf(self.db, self.source)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(list_documents(self.db), [])
+        self.assertTrue(self.source.exists())
+
+    def test_recovery_cannot_interfere_with_an_active_import(self) -> None:
+        insert = document_files.add_document
+
+        def check_while_locked(connection, title, relative_path):
+            path = self.db.parent / relative_path
+            self.assertTrue(path.is_file())
+            with self.assertRaises(StorageError):
+                recover_documents(self.db)
+            self.assertTrue(path.is_file())
+            self.assertEqual(len(list(self.folder.glob("*.import"))), 1)
+            return insert(connection, title, relative_path)
+
+        with patch("mydesk.document_files.add_document", side_effect=check_while_locked):
+            document = import_pdf(self.db, self.source)
+        self.assertEqual(recover_documents(self.db), [])
+        self.assertEqual(list(self.folder.iterdir()), [managed_path(self.db, document)])
+
+    def test_failed_commit_cleans_up_after_rechecking_the_database(self) -> None:
+        with closing(sqlite3.connect(self.db)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM documents").fetchall()
+            with self.assertRaisesRegex(StorageError, "locked"):
+                import_pdf(self.db, self.source)
+            self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(list_documents(self.db), [])
+        self.assertTrue(self.source.exists())
+
+    def test_generated_path_cannot_replace_an_existing_file_or_missing_copy(self) -> None:
+        token = uuid4()
+        existing = self.folder / f"{token.hex}.pdf"
+        existing.write_bytes(b"protected")
+        with patch("mydesk.document_files.uuid4", return_value=token):
+            with self.assertRaises(StorageError):
+                import_pdf(self.db, self.source)
+            self.assertEqual(existing.read_bytes(), b"protected")
+            existing.unlink()
+            original = import_pdf(self.db, self.source)
+            existing.unlink()
+            with self.assertRaises(StorageError):
+                import_pdf(self.db, self.source)
+        self.assertEqual(list_documents(self.db), [original])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows rename refuses an existing destination")
+    def test_destination_created_during_import_survives_rename_failure(self) -> None:
+        original = self.source.read_bytes()
+        token = uuid4()
+        destination = self.folder / f"{token.hex}.pdf"
+        rename = Path.rename
+
+        def collide(temporary, final):
+            final.write_bytes(original)
+            return rename(temporary, final)
+
+        with patch("mydesk.document_files.uuid4", return_value=token), patch.object(Path, "rename", collide):
+            with self.assertRaisesRegex(StorageError, "save the managed PDF"):
+                import_pdf(self.db, self.source)
+        self.assertEqual(recover_documents(self.db), [])
+        self.assertEqual(destination.read_bytes(), original)
+        self.assertEqual(list(self.folder.iterdir()), [destination])
+        self.assertEqual(list_documents(self.db), [])
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_malformed_and_legacy_markers_preserve_all_files_and_warn(self) -> None:
+        token = uuid4().hex
+        marker = self.folder / f".mydesk-{token}.import"
+        partial = marker.with_suffix(".part")
+        final = self.folder / f"{token}.pdf"
+        partial.write_bytes(b"partial")
+        final.write_bytes(self.source.read_bytes())
+        info = final.stat()
+        for content in (
+            b"", b"unrelated", b"invalid\xff",
+            f"v2:{token}:{info.st_dev}:{info.st_ino}\n".encode(),
+            f"v1:{uuid4().hex}:{info.st_dev}:{info.st_ino}\n".encode(),
+            f"v1:{token}:{info.st_dev}:0\n".encode(),
+            f"v1:{token}:0:{info.st_ino}\n".encode(),
+            f"v1:{token}:{info.st_dev}\n".encode(),
+            f"v1:{token}:{info.st_dev}:{info.st_ino}".encode(),
+        ):
+            with self.subTest(content=content):
+                marker.write_bytes(content)
+                errors = recover_documents(self.db)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("marker", errors[0])
+                self.assertEqual(marker.read_bytes(), content)
+                self.assertEqual(partial.read_bytes(), b"partial")
+                self.assertEqual(final.read_bytes(), self.source.read_bytes())
+        self.assertEqual(list_documents(self.db), [])
+
+    def test_recovery_distinguishes_interrupted_and_committed_imports(self) -> None:
+        with patch.object(Path, "unlink", side_effect=PermissionError("Marker locked")):
+            with self.assertRaisesRegex(StorageError, "imported"):
+                import_pdf(self.db, self.source)
+        document, = list_documents(self.db)
+        saved = managed_path(self.db, document)
+        self.assertTrue((self.folder / f".mydesk-{saved.stem}.import").exists())
+        for stage in ("shutil.copyfileobj", "add_document"):
+            with patch(f"mydesk.document_files.{stage}", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    import_pdf(self.db, self.source)
+        self.assertEqual(len(list(self.folder.glob("*.import"))), 3)
+        self.assertEqual(len(list(self.folder.glob("*.part"))), 1)
+        self.assertEqual(len(list(self.folder.glob("*.pdf"))), 2)
+        unrelated = self.folder / f"{uuid4().hex}.pdf"
+        unrelated.write_bytes(b"unrelated")
+        self.assertEqual(recover_documents(self.db), [])
+        self.assertCountEqual(self.folder.iterdir(), [saved, unrelated])
+        self.assertEqual(saved.read_bytes(), self.source.read_bytes())
+        self.assertEqual(list_documents(self.db), [document])
+        self.assertEqual(recover_documents(self.db), [])
+
+    def test_recovery_preserves_replacement_with_identical_contents(self) -> None:
+        with patch("mydesk.document_files.add_document", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                import_pdf(self.db, self.source)
+        marker, = self.folder.glob("*.import")
+        copy, = self.folder.glob("*.pdf")
+        original = copy.rename(self.root / "displaced.pdf")
+        copy.write_bytes(original.read_bytes())
+        errors = recover_documents(self.db)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("identity mismatch", errors[0])
+        self.assertEqual(copy.read_bytes(), original.read_bytes())
+        self.assertTrue(marker.exists())
+        self.assertEqual(list_documents(self.db), [])
+
+    def test_unverifiable_identity_preserves_files(self) -> None:
+        with patch("mydesk.document_files.add_document", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                import_pdf(self.db, self.source)
+        marker, = self.folder.glob("*.import")
+        copy, = self.folder.glob("*.pdf")
+        check_file = document_files._check_file
+        for identity in (
+            SimpleNamespace(st_dev=1), SimpleNamespace(st_dev=1, st_ino=0),
+            SimpleNamespace(st_dev=0, st_ino=1), SimpleNamespace(st_dev=1, st_ino=-1),
+        ):
+            with self.subTest(identity=identity):
+                with patch.object(document_files, "_check_file", side_effect=lambda path: (
+                    identity if path == copy else check_file(path)
+                )):
+                    errors = recover_documents(self.db)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("identity", errors[0])
+                self.assertTrue(marker.exists())
+                self.assertEqual(copy.read_bytes(), self.source.read_bytes())
+        self.assertEqual(recover_documents(self.db), [])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_ambiguous_interruption_preserves_both_copies(self) -> None:
+        with patch("mydesk.document_files.shutil.copyfileobj", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                import_pdf(self.db, self.source)
+        marker, = self.folder.glob("*.import")
+        partial = marker.with_suffix(".part")
+        final = self.folder / f"{marker.stem.removeprefix('.mydesk-')}.pdf"
+        final.write_bytes(self.source.read_bytes())
+        errors = recover_documents(self.db)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("preserved", errors[0])
+        self.assertCountEqual(self.folder.iterdir(), [marker, partial, final])
+        self.assertEqual(final.read_bytes(), self.source.read_bytes())
+
+    def test_database_unavailable_preserves_interrupted_import(self) -> None:
+        with patch("mydesk.document_files.add_document", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                import_pdf(self.db, self.source)
+        marker, = self.folder.glob("*.import")
+        copy, = self.folder.glob("*.pdf")
+        with self.assertRaises(StorageError):
+            recover_documents(self.db.parent / "missing.sqlite3")
+        self.assertTrue(marker.exists())
+        self.assertTrue(copy.exists())
+
+    def test_stale_id_does_not_change_or_remove_replacement(self) -> None:
+        previous = import_pdf(self.db, self.source)
+        mark_document_for_removal(self.db, previous)
+        retry_removal(self.db, previous)
+        replacement = import_pdf(self.db, self.source)
+        self.assertEqual(replacement.id, previous.id)
+        self.assertNotEqual(replacement.relative_path, previous.relative_path)
+        with self.assertRaises(StorageError):
+            update_document(self.db, previous, title="Stale")
+        with self.assertRaises(StorageError):
+            update_document(self.db, previous, category="Stale")
+        with self.assertRaises(StorageError):
+            mark_document_for_removal(self.db, previous)
+        mark_document_for_removal(self.db, replacement)
+        with self.assertRaises(StorageError):
+            retry_removal(self.db, previous)
+        self.assertTrue(managed_path(self.db, replacement).is_file())
+        self.assertEqual(list_documents(self.db)[0].title, replacement.title)
+
+    def test_recovery_rejects_unsafe_paths_and_links(self) -> None:
+        linked = self.folder / f"{uuid4().hex}.pdf"
+        linked.hardlink_to(self.source)
+        paths = (
+            str(self.source), "../Study notes.pdf", "documents/../Study notes.pdf",
+            "documents/personal.pdf", f"documents/{linked.name}",
+        )
+        with closing(sqlite3.connect(self.db)) as connection, connection:
+            connection.executemany(
+                "INSERT INTO documents (title, relative_path, pending_delete) VALUES ('Unsafe', ?, 1)",
+                [(path,) for path in paths],
+            )
+        self.assertEqual(len(recover_documents(self.db)), len(paths))
+        self.assertTrue(self.source.is_file())
+        self.assertTrue(linked.is_file())
+        self.assertEqual(len(list_documents(self.db)), len(paths))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing behavior")
+    def test_locked_pdf_is_retryable_after_release(self) -> None:
+        document = import_pdf(self.db, self.source)
+        path = managed_path(self.db, document)
+        mark_document_for_removal(self.db, document)
+        with path.open("rb"):
+            self.assertRaises(StorageError, retry_removal, self.db, document)
+            self.assertTrue(list_documents(self.db)[0].pending_delete)
+            self.assertTrue(path.is_file())
+        self.assertEqual(recover_documents(initialize_storage(self.db.parent)), [])
+        self.assertFalse(path.exists())
+        self.assertEqual(list_documents(self.db), [])
+        self.assertTrue(self.source.is_file())
+
+    def test_interrupted_deletion_and_failed_final_write_are_retryable(self) -> None:
+        first = import_pdf(self.db, self.source)
+        second = import_pdf(self.db, self.source)
+        mark_document_for_removal(self.db, first)
+        mark_document_for_removal(self.db, second)
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.execute(
+                """CREATE TRIGGER fail_delete BEFORE DELETE ON documents
+                   BEGIN SELECT RAISE(ABORT, 'Delete failed'); END"""
+            )
+            with self.assertRaisesRegex(StorageError, "Delete failed"):
+                retry_removal(self.db, first)
+            self.assertFalse(managed_path(self.db, first).exists())
+            self.assertTrue(managed_path(self.db, second).exists())
+            self.assertTrue(all(doc.pending_delete for doc in list_documents(self.db)))
+            connection.execute("DROP TRIGGER fail_delete")
+        self.assertEqual(recover_documents(initialize_storage(self.db.parent)), [])
+        self.assertEqual(list_documents(self.db), [])
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertTrue(self.source.is_file())
+
+    def test_window_import_navigation_filter_and_confirmed_removal(self) -> None:
+        window = MainWindow(self.db)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        window.navigation_buttons.button(3).click()
+        view = window.document_view
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.source), "")):
+            view.import_button.click()
+        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        self.assertFalse(view.previous_button.isEnabled())
+        pdf = view.reader.document()
+        first = pdf.render(0, QSize(200, 250))
+        second = pdf.render(1, QSize(200, 250))
+        self.assertFalse(first.isNull() or second.isNull())
+        self.assertNotEqual(first, second)
+        view.next_button.click()
+        self.assertEqual(view.page_label.text(), "Page 2 of 2")
+        self.assertFalse(view.next_button.isEnabled())
+        view.previous_button.click()
+        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        with patch.object(QInputDialog, "getText", return_value=("Course", True)):
+            view.next_button.click()
+            view.category_button.click()
+        view.categories.setCurrentText("Course")
+        self.assertEqual(view.library.count(), 1)
+        with patch.object(QInputDialog, "getText", return_value=("New title", True)):
+            view.rename_button.click()
+        self.assertEqual(view.title.text(), "New title")
+        self.assertEqual(view.page_label.text(), "Page 2 of 2")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            view.remove_button.click()
+        self.assertEqual(view.library.count(), 1)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            view.remove_button.click()
+        self.assertEqual(view.library.count(), 0)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertTrue(self.source.is_file())
+
+    def test_queued_selection_cannot_reopen_reader_after_navigation(self) -> None:
+        document = import_pdf(self.db, self.source)
+        path = managed_path(self.db, document)
+        window = MainWindow(self.db)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        window.navigation_buttons.button(3).click()
+        view = window.document_view
+        view.library.setCurrentRow(0)
+        window.navigation_buttons.button(2).click()
+        self.app.processEvents()
+        self.assertIsNone(view.reader.document())
+        path.rename(path.with_suffix(".moved")).rename(path)
+        window.navigation_buttons.button(3).click()
+        view.library.setCurrentRow(0)
+        self.app.processEvents()
+        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        window.navigation_buttons.button(1).click()
+        self.app.processEvents()
+        self.assertIsNone(view.reader.document())
+        path.rename(path.with_suffix(".moved")).rename(path)
+
+    def test_missing_copy_keeps_readable_metadata_and_disables_navigation(self) -> None:
+        document = import_pdf(self.db, self.source)
+        managed_path(self.db, document).unlink()
+        window = MainWindow(self.db)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        window.navigation_buttons.button(3).click()
+        view = window.document_view
+        view.library.setCurrentRow(0)
+        self.app.processEvents()
+        self.assertIn("missing", view.status.text())
+        self.assertFalse(view.next_button.isEnabled())
+        self.assertEqual(list_documents(self.db), [document])

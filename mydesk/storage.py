@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from itertools import zip_longest
 from pathlib import Path
@@ -139,10 +140,12 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
 
 
 @contextmanager
-def _data_connection(database_path: Path, resource: str) -> Iterator[sqlite3.Connection]:
+def _data_connection(
+    database_path: Path, resource: str, *, timeout: float = 5.0
+) -> Iterator[sqlite3.Connection]:
     try:
         database_uri = f"{database_path.resolve().as_uri()}?mode=rw"
-        with closing(sqlite3.connect(database_uri, uri=True)) as connection, connection:
+        with closing(sqlite3.connect(database_uri, uri=True, timeout=timeout)) as connection, connection:
             yield connection
     except (OSError, sqlite3.Error) as error:
         raise StorageError(f"MyDesk could not access the {resource} database.\n\n{error}") from error
@@ -298,3 +301,80 @@ def delete_notebook(database_path: Path, notebook_id: int) -> None:
         deleted = connection.execute("DELETE FROM notebooks WHERE id = ?", (notebook_id,))
         if deleted.rowcount == 0:
             raise StorageError("This notebook is no longer available.")
+
+
+@dataclass(frozen=True)
+class Document:
+    id: int
+    title: str
+    category: str
+    relative_path: str
+    pending_delete: bool = False
+
+
+@contextmanager
+def document_transaction(database_path: Path) -> Iterator[sqlite3.Connection]:
+    """Serialize changes to the library and its files across MyDesk instances."""
+    with _data_connection(database_path, "document", timeout=0.2) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        yield connection
+
+
+def list_documents(database_path: Path) -> list[Document]:
+    with _data_connection(database_path, "document") as connection:
+        rows = connection.execute(
+            """SELECT id, title, category, relative_path, pending_delete
+               FROM documents ORDER BY title COLLATE NOCASE, id"""
+        )
+        return [Document(*row) for row in rows]
+
+
+def add_document(connection: sqlite3.Connection, title: str, relative_path: str) -> Document:
+    cursor = connection.execute(
+        "INSERT INTO documents (title, relative_path) VALUES (?, ?)", (title, relative_path)
+    )
+    return Document(cursor.lastrowid, title, "Uncategorized", relative_path)
+
+
+def update_document(
+    database_path: Path, document: Document, *, title: str | None = None, category: str | None = None
+) -> None:
+    if title is not None and not title.strip():
+        raise ValueError("Enter a document title.")
+    if category is not None and not category.strip():
+        raise ValueError("Enter a category, or use Uncategorized.")
+    with document_transaction(database_path) as connection:
+        updated = connection.execute(
+            """UPDATE documents SET title = COALESCE(?, title), category = COALESCE(?, category)
+               WHERE id = ? AND relative_path = ? AND pending_delete = 0""",
+            (title, category, document.id, document.relative_path),
+        )
+        if not updated.rowcount:
+            raise StorageError("This document is no longer available. Refresh the library.")
+
+
+def mark_document_for_removal(database_path: Path, document: Document) -> None:
+    with document_transaction(database_path) as connection:
+        updated = connection.execute(
+            """UPDATE documents SET pending_delete = 1
+               WHERE id = ? AND relative_path = ? AND pending_delete = 0""",
+            (document.id, document.relative_path),
+        )
+        if not updated.rowcount:
+            raise StorageError("This document is no longer available. Refresh the library.")
+
+
+def check_pending_removal(connection: sqlite3.Connection, document: Document) -> None:
+    row = connection.execute(
+        "SELECT 1 FROM documents WHERE id = ? AND relative_path = ? AND pending_delete = 1",
+        (document.id, document.relative_path),
+    ).fetchone()
+    if row is None:
+        raise StorageError("This document is no longer pending removal. Refresh the library.")
+
+
+def finish_document_removal(connection: sqlite3.Connection, document: Document) -> None:
+    connection.execute(
+        "DELETE FROM documents WHERE id = ? AND relative_path = ? AND pending_delete = 1",
+        (document.id, document.relative_path),
+    )

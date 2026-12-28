@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .documents import DocumentView
 from .memos import MemoView
 from .notebooks import NotebookView
 
@@ -41,8 +42,9 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.memo_view)
         self.notebook_view = NotebookView(database_path)
         self.pages.addWidget(self.notebook_view)
-        for title in MODULE_TITLES[2:]:
-            self.pages.addWidget(self._make_placeholder(title))
+        self.document_view = DocumentView(database_path)
+        self.pages.addWidget(self.document_view)
+        self.pages.addWidget(self._make_placeholder(MODULE_TITLES[3]))
 
         for index, title in enumerate(("Desk", *MODULE_TITLES)):
             button = QPushButton(title)
@@ -115,11 +117,15 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentIndex(index)
         self.navigation.setVisible(index != 0)
         self.navigation_buttons.button(index).setChecked(True)
-        if current_page is not target_page and target_page in (self.memo_view, self.notebook_view):
-            target_page.refresh()
+        if current_page is not target_page:
+            if current_page is self.document_view:
+                self.document_view.close_reader()
+            if target_page in (self.memo_view, self.notebook_view, self.document_view):
+                target_page.refresh()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._can_leave_page():
             event.ignore()
             return
+        self.document_view.close_reader()
         super().closeEvent(event)
