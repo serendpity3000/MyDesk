@@ -277,3 +277,18 @@ The visible Desk can take up to one refresh interval to reflect a date or priori
 | Layout and regression | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% Windows scaling. The covers were individually clickable and shelf controls fit without horizontal scrolling. All 109 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** The Desk, shelf, preset menu and custom color picker are in `build/dev007a-checks/screenshots`.
+
+## DEV-007B — Rich-text notebooks and inline images
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and local test images. The example diagram was drawn with Qt for the review captures.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v8 and legacy content | Pass | Fresh initialization and upgrades from v1–v7 passed with verified backups and repeat startup. An injected failure after adding the image table rolled back every upgrade path. A v7 notebook retained its exact UTF-8 bytes, including Unicode, literal tags, CRLF, blank lines and nonbreaking space. Its cover color survived. |
+| Formatting and drafts | Pass | Headings, bold, italic, underline, bullets and numbering survived reopening. Resizing kept the draft and its modified state. Canceling navigation preserved the draft. Existing save, discard and deletion prompts passed regression tests. |
+| Images and resource isolation | Pass | PNG and JPEG bytes survived reopening. Large images scaled proportionally and small images kept their size. Rejected invalid files, files above 10 MiB, sides above 8192 pixels and images above 16 million pixels. Local paths, remote URLs and unknown image IDs failed to resolve. Pasted HTML could not insert an external image. |
+| Transactions and deletion | Pass | SQLite triggers rejected the body update and image insert in separate runs. Both preserved the previous saved version and draft. Retry succeeded. Removing an image removed its saved row, and undo restored it. Confirmed deletion removed only the chosen notebook’s images. |
+| Windows restart and layout | Pass | A native v7 upgrade and a second process reopened formatted content and a PNG after the source was renamed. Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The toolbar remained accessible and the editor had no horizontal overflow. |
+| Regression suite | Pass | All 119 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** The formatted page and narrower inline-image view are in `build/dev007b-checks/screenshots`. The restart used local data. A separate system test with the network disconnected remains open.

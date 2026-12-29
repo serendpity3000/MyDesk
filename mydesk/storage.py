@@ -11,7 +11,7 @@ from pathlib import Path
 from time import time_ns
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 DEFAULT_COVER_COLOR = "#48776F"
 RETENTION_US = 14 * 24 * 60 * 60 * 1_000_000
 MEMO_COLORS = ("butter", "sage", "peach", "sky")
@@ -35,7 +35,16 @@ NOTEBOOKS_V3_SCHEMA = """CREATE TABLE notebooks (
     body TEXT NOT NULL DEFAULT ''
 )"""
 COVER_COLUMN = f"cover_color TEXT NOT NULL DEFAULT '{DEFAULT_COVER_COLOR}'"
-NOTEBOOKS_SCHEMA = NOTEBOOKS_V3_SCHEMA.replace("\n)", f",\n    {COVER_COLUMN}\n)")
+NOTEBOOKS_V7_SCHEMA = NOTEBOOKS_V3_SCHEMA.replace("\n)", f",\n    {COVER_COLUMN}\n)")
+FORMAT_COLUMN = "content_format TEXT NOT NULL DEFAULT 'plain' CHECK (content_format IN ('plain', 'html'))"
+NOTEBOOKS_SCHEMA = NOTEBOOKS_V7_SCHEMA.replace("\n)", f",\n    {FORMAT_COLUMN}\n)")
+NOTEBOOK_IMAGES_SCHEMA = """CREATE TABLE notebook_images (
+    notebook_id INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
+    image_id TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg')),
+    data BLOB NOT NULL CHECK (length(data) > 0),
+    PRIMARY KEY (notebook_id, image_id)
+)"""
 SCHEMA_STATEMENTS = (
     MEMOS_SCHEMA,
     NOTEBOOKS_SCHEMA,
@@ -46,6 +55,7 @@ SCHEMA_STATEMENTS = (
         relative_path TEXT NOT NULL UNIQUE,
         pending_delete INTEGER NOT NULL DEFAULT 0 CHECK (pending_delete IN (0, 1))
     )""",
+    NOTEBOOK_IMAGES_SCHEMA,
 )
 
 
@@ -62,6 +72,12 @@ def default_data_directory() -> Path:
     if not local_app_data.is_absolute():
         raise StorageError("Windows did not provide a valid local application data folder.")
     return local_app_data / "MyDesk"
+
+
+def _connect(path: str | Path, **options) -> sqlite3.Connection:
+    connection = sqlite3.connect(path, **options)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
 
 
 def _check_schema(connection: sqlite3.Connection) -> int:
@@ -87,10 +103,10 @@ def _backup_database(database_path: Path, version: int) -> None:
         backup_path = Path(backup_file.name)
 
     source_uri = f"{database_path.resolve().as_uri()}?mode=ro"
-    with closing(sqlite3.connect(source_uri, uri=True)) as source:
-        with closing(sqlite3.connect(backup_path)) as backup:
+    with closing(_connect(source_uri, uri=True)) as source:
+        with closing(_connect(backup_path)) as backup:
             source.backup(backup)
-        with closing(sqlite3.connect(backup_path)) as backup:
+        with closing(_connect(backup_path)) as backup:
             if (
                 backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
                 or backup.execute("PRAGMA user_version").fetchone() != (version,)
@@ -140,13 +156,18 @@ def _add_cover_color(connection: sqlite3.Connection) -> None:
     connection.execute(f"ALTER TABLE notebooks ADD COLUMN {COVER_COLUMN}")
 
 
+def _add_rich_text(connection: sqlite3.Connection) -> None:
+    connection.execute(f"ALTER TABLE notebooks ADD COLUMN {FORMAT_COLUMN}")
+    connection.execute(NOTEBOOK_IMAGES_SCHEMA)
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
     try:
         if database_path.exists():
             read_only_uri = f"{database_path.resolve().as_uri()}?mode=ro"
-            with closing(sqlite3.connect(read_only_uri, uri=True)) as connection:
+            with closing(_connect(read_only_uri, uri=True)) as connection:
                 version = _check_schema(connection)
             if version == SCHEMA_VERSION:
                 documents_directory.mkdir(exist_ok=True)
@@ -155,7 +176,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                 raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
 
         documents_directory.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(database_path, isolation_level=None)) as connection:
+        with closing(_connect(database_path, isolation_level=None)) as connection:
             # Serialize first launches and recheck the version after taking the write lock.
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -177,7 +198,9 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                         _add_removal_time(connection)
                     if version < 6:
                         _add_intended_date(connection)
-                    _add_cover_color(connection)
+                    if version < 7:
+                        _add_cover_color(connection)
+                    _add_rich_text(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -192,7 +215,7 @@ def _data_connection(
 ) -> Iterator[sqlite3.Connection]:
     try:
         database_uri = f"{database_path.resolve().as_uri()}?mode=rw"
-        with closing(sqlite3.connect(database_uri, uri=True, timeout=timeout)) as connection, connection:
+        with closing(_connect(database_uri, uri=True, timeout=timeout)) as connection, connection:
             yield connection
     except (OSError, sqlite3.Error) as error:
         raise StorageError(f"MyDesk could not access the {resource} database.\n\n{error}") from error
@@ -488,14 +511,38 @@ def list_notebooks(database_path: Path) -> list[tuple[int, str]]:
         return connection.execute("SELECT id, title FROM notebooks ORDER BY id DESC").fetchall()
 
 
-def load_notebook(database_path: Path, notebook_id: int) -> tuple[str, str]:
+@dataclass(frozen=True)
+class NotebookImage:
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class NotebookPage:
+    title: str
+    body: str
+    content_format: str
+    images: dict[str, NotebookImage]
+
+
+def load_notebook_page(database_path: Path, notebook_id: int) -> NotebookPage:
     with _data_connection(database_path, "notebook") as connection:
+        # Read the body and its images from the same snapshot.
+        connection.execute("BEGIN")
         row = connection.execute(
-            "SELECT title, body FROM notebooks WHERE id = ?", (notebook_id,)
+            "SELECT title, body, content_format FROM notebooks WHERE id = ?", (notebook_id,)
         ).fetchone()
         if row is None:
             raise StorageError("This notebook is no longer available.")
-        return row
+        images = connection.execute(
+            "SELECT image_id, media_type, data FROM notebook_images WHERE notebook_id = ?", (notebook_id,)
+        )
+        return NotebookPage(*row, {key: NotebookImage(media, data) for key, media, data in images})
+
+
+def load_notebook(database_path: Path, notebook_id: int) -> tuple[str, str]:
+    page = load_notebook_page(database_path, notebook_id)
+    return page.title, page.body
 
 
 def _notebook_title(title: str) -> str:
@@ -533,13 +580,25 @@ def set_notebook_color(database_path: Path, notebook_id: int, color: str) -> Non
             raise StorageError("This notebook is no longer available.")
 
 
-def save_notebook(database_path: Path, notebook_id: int, body: str) -> None:
+def save_notebook(
+    database_path: Path, notebook_id: int, body: str, *, content_format: str = "plain",
+    images: dict[str, NotebookImage] | None = None,
+) -> None:
+    if content_format not in ("plain", "html") or (content_format == "plain" and images):
+        raise ValueError("Invalid notebook content format.")
     with _data_connection(database_path, "notebook") as connection:
         updated = connection.execute(
-            "UPDATE notebooks SET body = ? WHERE id = ?", (body, notebook_id)
+            "UPDATE notebooks SET body = ?, content_format = ? WHERE id = ?",
+            (body, content_format, notebook_id),
         )
         if updated.rowcount == 0:
             raise StorageError("This notebook is no longer available.")
+        connection.execute("DELETE FROM notebook_images WHERE notebook_id = ?", (notebook_id,))
+        if images:
+            connection.executemany(
+                "INSERT INTO notebook_images (notebook_id, image_id, media_type, data) VALUES (?, ?, ?, ?)",
+                [(notebook_id, key, image.media_type, image.data) for key, image in images.items()],
+            )
 
 
 def delete_notebook(database_path: Path, notebook_id: int) -> None:

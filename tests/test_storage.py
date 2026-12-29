@@ -23,11 +23,12 @@ class StorageInitializationTests(unittest.TestCase):
 
         expected_columns = {
             "memos": ["id", "body", "scheduled_at", "color", "posted_on", "removed_at", "intended_on"],
-            "notebooks": ["id", "title", "body", "cover_color"],
+            "notebooks": ["id", "title", "body", "cover_color", "content_format"],
+            "notebook_images": ["notebook_id", "image_id", "media_type", "data"],
             "documents": ["id", "title", "category", "relative_path", "pending_delete"],
         }
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
             self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             memo_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'memos'")
             self.assertIn("AUTOINCREMENT", memo_schema.fetchone()[0])
@@ -118,7 +119,7 @@ class StorageInitializationTests(unittest.TestCase):
                 database.execute(
                     "CREATE TABLE memos (id INTEGER PRIMARY KEY, body TEXT NOT NULL, scheduled_at TEXT)"
                 )
-            elif version == 6:
+            elif version >= 6:
                 database.execute(storage.MEMOS_SCHEMA)
             elif version == 5:
                 database.execute(storage.MEMOS_V5_SCHEMA)
@@ -126,7 +127,9 @@ class StorageInitializationTests(unittest.TestCase):
                 database.execute(storage.MEMOS_V4_SCHEMA)
             else:
                 database.execute(storage.MEMOS_V2_SCHEMA)
-            if version >= 3:
+            if version == 7:
+                database.execute(storage.NOTEBOOKS_V7_SCHEMA)
+            elif version >= 3:
                 database.execute(storage.NOTEBOOKS_V3_SCHEMA)
             else:
                 database.execute(
@@ -148,18 +151,20 @@ class StorageInitializationTests(unittest.TestCase):
                 database.execute("UPDATE memos SET removed_at = 123456 WHERE id = 3")
             if version >= 4:
                 database.execute("UPDATE memos SET color = 'sky', posted_on = '2026-12-20' WHERE id = 12")
-            if version == 6:
+            if version >= 6:
                 database.execute("UPDATE memos SET intended_on = '2026-12-31' WHERE id = 12")
-            database.execute("INSERT INTO notebooks VALUES (7, 'Notes', 'Saved body')")
-            database.execute("INSERT INTO notebooks VALUES (15, 'Empty', '')")
+            database.execute("INSERT INTO notebooks (id, title, body) VALUES (7, 'Notes', 'Saved body')")
+            database.execute("INSERT INTO notebooks (id, title, body) VALUES (15, 'Empty', '')")
             database.execute("INSERT INTO documents VALUES (8, 'PDF', 'Class', 'documents/a.pdf', 1)")
             if version >= 2:
                 # Deleting a high ID leaves a counter that the upgrade must preserve.
                 database.execute("INSERT INTO memos (id, body) VALUES (42, 'Deleted')")
                 database.execute("DELETE FROM memos WHERE id = 42")
             if version >= 3:
-                database.execute("INSERT INTO notebooks VALUES (30, 'Deleted', '')")
+                database.execute("INSERT INTO notebooks (id, title, body) VALUES (30, 'Deleted', '')")
                 database.execute("DELETE FROM notebooks WHERE id = 30")
+            if version == 7:
+                database.execute("UPDATE notebooks SET cover_color = '#123ABC' WHERE id = 7")
             database.execute(f"PRAGMA user_version = {version}")
 
     def _snapshot(self, path: Path) -> tuple[int, list[str]]:
@@ -193,6 +198,20 @@ class StorageInitializationTests(unittest.TestCase):
     def test_v6_upgrade_preserves_records_and_runs_once(self) -> None:
         self._check_upgrade(6)
 
+    def test_v7_upgrade_preserves_records_and_runs_once(self) -> None:
+        self._check_upgrade(7)
+
+    def test_v7_plain_text_survives_v8_byte_for_byte(self) -> None:
+        self._create_legacy_database(7)
+        body = "  <b>读书 & 日本語</b>\r\n\r\nA\u00a0B\n"
+        with closing(sqlite3.connect(self.database_path)) as db, db:
+            db.execute("UPDATE notebooks SET body = ? WHERE id = 7", (body,))
+        initialize_storage(self.data_directory, allow_upgrade=True)
+        with closing(sqlite3.connect(self.database_path)) as db:
+            self.assertEqual(db.execute(
+                "SELECT CAST(body AS BLOB), content_format, cover_color FROM notebooks WHERE id = 7"
+            ).fetchone(), (body.encode("utf-8"), "plain", "#123ABC"))
+
     def test_v5_intended_dates_use_event_then_posting_without_rewriting_metadata(self) -> None:
         self._create_legacy_database(5)
         with closing(sqlite3.connect(self.database_path)) as db, db:
@@ -222,7 +241,7 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue(backups[0].name.startswith(f"mydesk-v{source_version}-"))
         self.assertEqual(self._snapshot(backups[0]), original)
         version, upgraded = self._snapshot(self.database_path)
-        self.assertEqual(version, 7)
+        self.assertEqual(version, 8)
         # Compare the original memo fields separately from the new metadata.
         with closing(sqlite3.connect(self.database_path)) as database:
             self.assertEqual(database.execute(
@@ -232,15 +251,16 @@ class StorageInitializationTests(unittest.TestCase):
                 (12, "Study\n読書", "2026-12-31T23:59:45",
                  "sky" if source_version >= 4 else "butter",
                  "2026-12-20" if source_version >= 4 else None, None,
-                 "2026-12-31" if source_version == 6 else None),
+                 "2026-12-31" if source_version >= 6 else None),
             ])
             self.assertEqual(database.execute(
-                "SELECT id, title, body, cover_color FROM notebooks ORDER BY id"
+                "SELECT id, title, body, cover_color, content_format FROM notebooks ORDER BY id"
             ).fetchall(), [
-                (7, "Notes", "Saved body", "#48776F"),
-                (15, "Empty", "", "#48776F"),
+                (7, "Notes", "Saved body", "#123ABC" if source_version == 7 else "#48776F", "plain"),
+                (15, "Empty", "", "#48776F", "plain"),
             ])
-        rebuilt = ("CREATE TABLE notebooks ", 'INSERT INTO "notebooks" ')
+            self.assertEqual(database.execute("SELECT * FROM notebook_images").fetchall(), [])
+        rebuilt = ("CREATE TABLE notebooks ", 'INSERT INTO "notebooks" ', "CREATE TABLE notebook_images ")
         if source_version < 6:
             rebuilt += ("CREATE TABLE memos ", 'INSERT INTO "memos" ')
 
@@ -265,6 +285,9 @@ class StorageInitializationTests(unittest.TestCase):
 
     def test_cover_failure_rolls_back_every_upgrade_path(self) -> None:
         self._check_rollback("_add_cover_color", range(1, 7))
+
+    def test_rich_text_failure_rolls_back_every_upgrade_path(self) -> None:
+        self._check_rollback("_add_rich_text", range(1, 8))
 
     def _check_rollback(self, step: str, versions: range) -> None:
         for version in versions:

@@ -12,12 +12,12 @@ MyDesk is a single-user Windows desktop application. The release prioritizes the
 | --- | --- |
 | Desktop application | CPython 3.14 x64 and PySide6 6.12 with Qt Widgets. Qt supplies a main window, forms, a calendar, and keyboard-accessible controls. |
 | Storage | Python's `sqlite3` with parameterized SQL and transactions. The small schema can be maintained directly in SQL. |
-| Notebook editing | `QPlainTextEdit` for P0. `QTextEdit` supports the proposed P1 rich-text and image workflow. |
+| Notebook editing | `QTextEdit` with a white page, a compact formatting toolbar and notebook-local images. |
 | PDF reading | `QPdfDocument` validates and loads PDFs. `QPdfView` displays pages inside the application. |
 | Audio playback | `QMediaPlayer` and `QAudioOutput` handle local playback, pause, and volume. Qt's FFmpeg backend and required libraries travel with the bundle. |
 | Distribution and tests | Build a Windows x64 folder with PyInstaller `--onedir` and distribute it as a ZIP. Use `unittest` for Python logic and persistence and manual checks for Qt UI and packaged playback. |
 
-[Python on Windows](https://docs.python.org/3.14/using/windows.html) · [SQLite in Python](https://docs.python.org/3.14/library/sqlite3.html) · [Notebook editor](https://doc.qt.io/qt-6.12/qplaintextedit.html) · [Qt PDF viewer](https://doc.qt.io/qtforpython-6/PySide6/QtPdfWidgets/QPdfView.html) · [Qt Multimedia](https://doc.qt.io/qt-6/qtmultimedia-index.html) · [PyInstaller packaging](https://pyinstaller.org/en/stable/operating-mode.html)
+[Python on Windows](https://docs.python.org/3.14/using/windows.html) · [SQLite in Python](https://docs.python.org/3.14/library/sqlite3.html) · [Notebook editor](https://doc.qt.io/qt-6.12/qtextedit.html) · [Qt PDF viewer](https://doc.qt.io/qtforpython-6/PySide6/QtPdfWidgets/QPdfView.html) · [Qt Multimedia](https://doc.qt.io/qt-6/qtmultimedia-index.html) · [PyInstaller packaging](https://pyinstaller.org/en/stable/operating-mode.html)
 
 The main window hosts four feature views. Each feature owns its UI and workflows and calls shared storage functions where needed. The storage module opens the database, manages schema versions, and resolves local data paths. Views map validation and storage errors to useful messages. The focus timer is plain Python and can be tested without launching Qt.
 
@@ -25,7 +25,7 @@ The main window hosts four feature views. Each feature owns its UI and workflows
 | --- | --- |
 | Workspace | Open each feature from the desk and keep navigation available in feature views (`SYS-01`). Show focus completion even when the user is in another view. |
 | Memos and Schedule | Manage text and scheduled memos. Read calendar markers and the selected day's entries from the same memo records (`MEM-01`–`MEM-03`). |
-| Notebooks | Show individually named notebooks, manage their titles, and save or delete their content (`NOT-01`–`NOT-03`). |
+| Notebooks | Show individually named notebooks, manage their titles, and save or delete their content (`NOT-01`–`NOT-05`). |
 | Documents | Own import and removal workflows, categories, and the in-app PDF reader (`DOC-01`–`DOC-03`). |
 | Focus | Validate positive study and break durations, run the countdown, signal completion once, and let the user start the next session. Manage audio independently of the countdown (`FOC-01`–`FOC-04`). |
 | Shared storage | Serve saved records on startup, commit changes before reporting success, and give features a consistent way to handle read and write failures (`SYS-02`, `SYS-03`). |
@@ -101,8 +101,8 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 |----------------------------------------------------------------|
 | [New notebook]            | Algorithms                         |
 |                           | [Cover color] [Rename] [Delete]    |
-| [Algorithms]              | [Plain-text editor]                |
-| [Lecture notes]           |                                    |
+| [Algorithms]              | [Style] [B] [I] [U] [Lists] [Image]|
+| [Lecture notes]           | White paper editor                 |
 | [Project journal]         |                                    |
 |                           |                                    |
 |                           | Unsaved changes             [Save] |
@@ -156,19 +156,20 @@ Choose an authorized local audio file and use Play, Pause, Resume, and Volume. `
 
 Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use the existing data directory. The app stores documents as managed files under `documents/` and structured records in `mydesk.sqlite3`.
 
-| P0 table | Fields |
+| Table | Fields |
 | --- | --- |
 | `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`, nullable `removed_at`, nullable `intended_on`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and both dates as `YYYY-MM-DD`. |
-| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color` as SQLite text. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
+| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color`, `content_format` as SQLite text. The format is `plain` or `html`. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
+| `notebook_images` | `notebook_id`, `image_id`, `media_type`, `data BLOB`. The notebook and image IDs form the primary key. Deleting a notebook cascades to its own image rows. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v7 and record identity
+### Schema v8 and record identity
 
-Fresh databases start at version 7. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 8. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1–v6 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1–v7 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
 Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before changing the schema.
 
@@ -177,29 +178,30 @@ Under a SQLite write lock, MyDesk creates one backup in the data folder with a u
 - **v3 to v6** adds the memo columns in place, preserving both ID counters and unrelated tables.
 - **v4 to v6** adds `removed_at` and `intended_on`. All existing memos remain active.
 - **v5 to v6** adds only nullable `intended_on`. Active and removed records retain their existing fields.
-
 - **v6 to v7** adds `cover_color` to notebooks with a default teal cover. The same step follows the earlier upgrades for v1–v5. Existing notebook IDs, titles and bodies stay intact.
+- **v7 to v8** adds `content_format` with default `plain` and creates `notebook_images`. Older upgrades also finish with this step. Existing text and cover colors stay intact.
 
 The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
 When upgrading from v1–v3, existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
 
-All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v7 launches skip the migration and backup.
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v8 launches skip the migration and backup.
 
 A null `removed_at` identifies an active memo. Removal sets the UTC timestamp in microseconds since the Unix epoch only if the record is active. Repeated removal cannot extend the retention period. Restore matches both ID and removal timestamp, and checks the deadline inside the write transaction. Only removed memos at least 14 × 24 hours old qualify for permanent deletion. MyDesk checks at startup and every minute while running. If it is closed at expiry, cleanup takes place at the next launch. The bin stops offering restoration at the deadline.
 
 The editor checks the visible date and time text for unsaved changes. Save validates `YYYY-MM-DD` and 24-hour `HH:mm`. Changing the date keeps the existing time down to the second. Changing the displayed time saves the new minute with zero seconds. Clearing Event time removes the timestamp and retains the intended day. A single update saves the body, color, intended day and optional time while preserving the posting date.
 
-### Notebook editing and future formats
+### Notebook editing and inline images
 
-The notebook shelf loads IDs, titles and colors. Selecting an item loads its body into a plain-text editor. Rename updates the title independently of the draft. Save writes the body and clears the unsaved indicator only after the write succeeds. Cancel or a failed save keeps the current notebook and its draft open.
+The shelf loads IDs, titles and colors. The editor displays a white page with a compact toolbar for normal paragraphs, two heading levels, bold, italic, underline, bullets, numbering and image insertion. Opening a plain notebook uses `setPlainText()` so HTML-like strings remain literal. The first saved formatting change or image insertion stores Qt HTML and the `html` format flag. Pasting inserts plain text.
 
-The following steps are planned for P1.
+The Image action reads a local PNG or JPEG into memory. The original file stays untouched. The size limit is 10 MiB per image. The editor checks the image header before decoding and verifies the decoded dimensions. Each side can be at most 8192 pixels, with up to 16 million pixels in total. The displayed copy scales down to the page width with its aspect ratio intact. Resizing updates the layout without editing the document.
 
-1. Back up the database before the migration. In a single transaction, add `content_format` with default `plain` and update the schema version. Existing notebook bodies stay exactly as stored. Roll back if the migration fails.
-2. Load `plain` bodies with `QTextEdit.setPlainText()` so characters such as `<` and `&`, Unicode, and line breaks are treated as text. On the first saved formatting change or image insertion, save the editor's Qt HTML and set `content_format` to `html` in the same transaction. Reopen these notebooks with `setHtml()`. Support headings, lists, and basic formatting using Qt's documented HTML subset.
-3. For an inserted image, decode and copy the selected image into `notebook-images/` under the app data directory. Embed a reference to its generated ID and resolve that reference from the managed directory when reopening. Load only managed local image references. Place new image files before committing the HTML. If a save fails, retain the draft and the previous saved version. Delete only newly staged files that are known to be unreferenced and are no longer needed by the draft.
-4. Verify the migration with an existing plain notebook that contains Unicode, literal HTML-like text, and blank lines. Reopen it before and after adding a heading, a list, and an image. Move the original image and reopen again. Simulate a failed save and confirm that the last saved content and image references still open.
+The HTML refers to images by generated `mydesk-image:` IDs. The editor registers only the open notebook’s validated image data in the Qt document. Its resource loader declines every other request, including file paths and remote URLs. Missing or invalid references cause a load error before the current draft is replaced.
+
+The notebook body and images load from one SQLite snapshot. Save updates the body and format, then replaces the notebook’s image rows with the images referenced by the draft. These steps share one transaction. If a write fails, SQLite rolls it back and the draft stays available for retry. The unsaved indicator clears after success. The editor retains image data in memory for undo while the notebook is open.
+
+SQLite foreign keys are enabled on each connection. Confirmed deletion removes only the selected notebook and its image rows. The existing database backup includes image data.
 
 [Qt rich-text editor](https://doc.qt.io/qt-6.12/qtextedit.html) · [Supported HTML subset](https://doc.qt.io/QT-6/richtext-html-subset.html) · [Qt document resources](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QTextDocument.html)
 

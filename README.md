@@ -26,7 +26,9 @@ Click a note to edit it. Hover over the note to lift its lower-right corner and 
 
 ## Notebooks
 
-Open a notebook by its title on the Desk, or choose **View all notebooks** to browse the full shelf. Select **Cover color** for a preset or a custom color. The color saves immediately. Use **Save** for your text.
+Open a notebook by its title on the Desk, or choose **View all notebooks** to browse the full shelf. Select **Cover color** for a preset or a custom color. The color saves immediately.
+
+Use the toolbar for headings, bold, italic, underline and lists. **Image** inserts a local PNG or JPEG. Each image can be up to 10 MiB, 8192 pixels per side and 16 megapixels. **Save** stores the text, formatting and images together in MyDesk’s local database. You can move the original image after insertion.
 
 ## Focus mode
 

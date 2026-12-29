@@ -2,9 +2,11 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextListFormat
 from PySide6.QtWidgets import (
     QColorDialog,
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -12,20 +14,21 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
+    QToolButton,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .notebook_covers import COVER_COLOR, NOTEBOOK_ID, CoverDelegate
+from .notebook_editor import PaperEditor
 from .storage import (
     DEFAULT_COVER_COLOR,
     StorageError,
     create_notebook,
     delete_notebook,
     list_notebook_covers,
-    load_notebook,
+    load_notebook_page,
     rename_notebook,
     save_notebook,
     set_notebook_color,
@@ -84,10 +87,11 @@ class NotebookView(QWidget):
         header.addWidget(self.rename_button)
         header.addWidget(self.delete_button)
 
-        self.editor = QPlainTextEdit()
-        self.editor.setAccessibleName("Notebook content")
-        self.editor.setPlaceholderText("Write your notes here")
-        self.editor.document().modificationChanged.connect(self._show_modified)
+        self.editor = PaperEditor()
+        self.editor.modified.connect(self._show_modified)
+        self.toolbar = self._format_toolbar()
+        self.editor.currentCharFormatChanged.connect(self._sync_toolbar)
+        self.editor.cursorPositionChanged.connect(self._sync_toolbar)
         self.status = QLabel()
         self.status.setProperty("role", "status")
         self.save_button = QPushButton("Save")
@@ -99,13 +103,87 @@ class NotebookView(QWidget):
 
         page = QVBoxLayout()
         page.addLayout(header)
+        page.addWidget(self.toolbar)
         page.addWidget(self.editor)
         page.addLayout(footer)
         layout = QHBoxLayout(self)
         layout.setSpacing(18)
         layout.addLayout(sidebar, stretch=2)
         layout.addLayout(page, stretch=3)
-        self._show_notebook(None, "", "")
+        self._show_notebook(None, "")
+
+    def _format_toolbar(self) -> QWidget:
+        toolbar = QWidget()
+        toolbar.setStyleSheet("""
+            QToolButton { background: transparent; color: #233b39; padding: 4px 6px;
+                          border: 1px solid transparent; border-radius: 4px; }
+            QToolButton:checked, QToolButton:hover { background: #dcebe6; }
+            QToolButton:focus { border-color: #994818; }
+            QToolButton:disabled { color: #87938f; }
+        """)
+        layout = QHBoxLayout(toolbar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self.heading = QComboBox()
+        self.heading.setAccessibleName("Paragraph style")
+        self.heading.addItems(["Normal", "Heading 1", "Heading 2"])
+        self.heading.activated.connect(self.editor.set_heading)
+        layout.addWidget(self.heading)
+        self.emphasis = {}
+        for name, label in (("bold", "B"), ("italic", "I"), ("underline", "U")):
+            button = QToolButton()
+            button.setCheckable(True)
+            button.setText(label)
+            button.setToolTip(name.title())
+            button.setAccessibleName(name.title())
+            font = button.font()
+            font.setBold(name == "bold")
+            font.setItalic(name == "italic")
+            font.setUnderline(name == "underline")
+            button.setFont(font)
+            button.clicked.connect(lambda checked, style=name: self.editor.set_emphasis(style, checked))
+            layout.addWidget(button)
+            self.emphasis[name] = button
+        self.lists = {}
+        for style, label, name in (
+            (QTextListFormat.Style.ListDisc, "• List", "Bullet list"),
+            (QTextListFormat.Style.ListDecimal, "1. List", "Numbered list"),
+        ):
+            button = QToolButton()
+            button.setCheckable(True)
+            button.setText(label)
+            button.setAccessibleName(name)
+            button.setToolTip(name)
+            button.clicked.connect(lambda checked=False, kind=style: self.editor.toggle_list(kind))
+            layout.addWidget(button)
+            self.lists[style] = button
+        self.image_button = QToolButton()
+        self.image_button.setText("Image")
+        self.image_button.setAccessibleName("Insert image")
+        self.image_button.setToolTip("Insert a local PNG or JPEG image")
+        self.image_button.clicked.connect(self._insert_image)
+        layout.addWidget(self.image_button)
+        layout.addStretch()
+        return toolbar
+
+    def _sync_toolbar(self) -> None:
+        cursor = self.editor.textCursor()
+        self.heading.setCurrentIndex(cursor.blockFormat().headingLevel())
+        fmt = self.editor.currentCharFormat()
+        self.emphasis["bold"].setChecked(fmt.fontWeight() >= QFont.Weight.Bold)
+        self.emphasis["italic"].setChecked(fmt.fontItalic())
+        self.emphasis["underline"].setChecked(fmt.fontUnderline())
+        current = cursor.currentList()
+        for style, button in self.lists.items():
+            button.setChecked(bool(current and current.format().style() == style))
+
+    def _insert_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Insert image", "", "Images (*.png *.jpg *.jpeg)")
+        if path:
+            try:
+                self.editor.insert_image(Path(path))
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(self, "Could not insert image", str(error))
 
     def _show_modified(self, modified: bool) -> None:
         self.status.setText("Unsaved changes" if modified else "")
@@ -115,8 +193,9 @@ class NotebookView(QWidget):
         try:
             records = list_notebook_covers(self.database_path)
             selected = next((cover.id for cover in records if cover.id == self._notebook_id), None)
-            title, body = ("", "") if selected is None else load_notebook(self.database_path, selected)
-        except StorageError as error:
+            page = None if selected is None else load_notebook_page(self.database_path, selected)
+            self.editor.load_page(page)
+        except (StorageError, ValueError) as error:
             QMessageBox.warning(self, "Could not load notebooks", str(error))
             return
 
@@ -124,7 +203,7 @@ class NotebookView(QWidget):
             self.shelf.clear()
             for cover in records:
                 self.shelf.addItem(self._shelf_item(cover.id, cover.title, cover.color))
-        self._show_notebook(selected, title, body)
+        self._show_notebook(selected, page.title if page else "")
 
     @staticmethod
     def _shelf_item(notebook_id: int, title: str, color: str) -> QListWidgetItem:
@@ -144,18 +223,17 @@ class NotebookView(QWidget):
             self.shelf.setCurrentRow(-1)
             self.shelf.clearSelection()
 
-    def _show_notebook(self, notebook_id: int | None, title: str, body: str) -> None:
+    def _show_notebook(self, notebook_id: int | None, title: str) -> None:
         self._notebook_id = notebook_id
         self._restore_selection()
         opened = notebook_id is not None
         self.title.setText(title if opened else "Select or create a notebook")
+        self.toolbar.setEnabled(opened)
         self.color_button.setEnabled(opened)
         self.rename_button.setEnabled(opened)
         self.delete_button.setEnabled(opened)
         self.editor.setEnabled(opened)
-        self.editor.setPlainText(body)
-        self.editor.document().setModified(False)
-        self._show_modified(False)
+        self._sync_toolbar()
 
     def can_leave(self) -> bool:
         if not self.editor.document().isModified():
@@ -185,12 +263,13 @@ class NotebookView(QWidget):
             self._restore_selection()
             return
         try:
-            title, body = load_notebook(self.database_path, notebook_id)
-        except StorageError as error:
+            page = load_notebook_page(self.database_path, notebook_id)
+            self.editor.load_page(page)
+        except (StorageError, ValueError) as error:
             self._restore_selection()
             QMessageBox.warning(self, "Could not open notebook", str(error))
             return
-        self._show_notebook(notebook_id, title, body)
+        self._show_notebook(notebook_id, page.title)
 
     def _new_notebook(self) -> None:
         if not self.can_leave():
@@ -205,7 +284,8 @@ class NotebookView(QWidget):
             return
         title = title.strip()
         self.shelf.insertItem(0, self._shelf_item(notebook_id, title, DEFAULT_COVER_COLOR))
-        self._show_notebook(notebook_id, title, "")
+        self.editor.load_page(None)
+        self._show_notebook(notebook_id, title)
         self.editor.setFocus()
 
     def _custom_color(self) -> None:
@@ -255,8 +335,9 @@ class NotebookView(QWidget):
         if self._notebook_id is None:
             return False
         try:
-            save_notebook(self.database_path, self._notebook_id, self.editor.toPlainText())
-        except StorageError as error:
+            body, content_format, images = self.editor.content()
+            save_notebook(self.database_path, self._notebook_id, body, content_format=content_format, images=images)
+        except (StorageError, ValueError) as error:
             QMessageBox.warning(self, "Could not save notebook", str(error))
             return False
         self.editor.document().setModified(False)
@@ -282,4 +363,5 @@ class NotebookView(QWidget):
             return
         with QSignalBlocker(self.shelf):
             self.shelf.takeItem(self.shelf.currentRow())
-        self._show_notebook(None, "", "")
+        self.editor.load_page(None)
+        self._show_notebook(None, "")
