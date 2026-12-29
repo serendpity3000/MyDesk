@@ -34,7 +34,7 @@ The focus module keeps its session state in memory while the application is open
 
 ## 2. Workspace design and wireframes
 
-The Desk uses an oak surface with original Qt illustrations for Documents and Focus. The upper-right stack shows up to four saved notebooks, newest first. The left column and top row each receive six of ten layout shares, giving up to four of today’s memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
+The Desk uses an oak surface with original Qt illustrations for Documents and Focus. The upper-right stack shows up to four notebooks, with the most recently opened cover on top. Unopened notebooks follow in descending ID order. The left column and top row each receive six of ten layout shares, giving up to four of today’s memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
 
 The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The Desk and shelf use the same Qt cover drawing. Long titles have a full-title tooltip.
 
@@ -99,17 +99,30 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
 |----------------------------------------------------------------|
-| [New notebook]            | Algorithms                         |
-|                           | [Cover color] [Rename] [Delete]    |
-| [Algorithms]              | [Style] [B] [I] [U] [Lists] [Image]|
-| [Lecture notes]           | White paper editor                 |
-| [Project journal]         |                                    |
-|                           |                                    |
-|                           | Unsaved changes             [Save] |
+| Collections       | All                              [New book] |
+| All               |                                            |
+| Computer Science  | [Algorithms]  [Databases]  [Networks]      |
+| Research          | [Reading log] [Project journal]            |
+|                   |                                            |
+| [New collection]  |                                            |
+| [Rename] [Delete] |                                            |
++----------------------------------------------------------------+
+
++----------------------------------------------------------------+
+| [Library] [Sidebar]  Algorithms   [Move to] [Color] [Rename]   |
+| [Style] [B] [I] [U] [Lists] [Image]                    [Delete] |
+|                                                                |
+| White paper editor                                             |
+|                                                                |
+| Unsaved changes                                         [Save] |
 +----------------------------------------------------------------+
 ```
 
-Each cover has its own notebook ID. Click an exposed title on the Desk or focus it and press Space to open that notebook. View all notebooks opens the full shelf, which wraps covers into rows and scrolls vertically. Returning to the Desk reloads the stack. A new notebook, rename, color change or deletion appears there on return.
+The module opens on All, a permanent virtual collection showing every notebook. Selecting a named collection filters the shelf. New notebooks inherit the selected collection, or start without a collection in All. Names are trimmed and must be nonempty. All is reserved. Each notebook can belong to one collection. Move to Collection is available in the library header, each cover’s context menu and the editor. Shift+F10 opens the menu for the focused cover. No collection clears the assignment. A successful move updates the shelf and sidebar without reloading the draft.
+
+Selecting a cover opens a dedicated editor. Sidebar displays a collapsible list for switching by notebook ID. Library restores the previous filter and scroll position, limited to the available range if the collection has shrunk. Returning to the library uses the same draft check as switching notebooks. Canceling or failing to save leaves the current draft open.
+
+Each cover has its own notebook ID. Click an exposed title on the Desk or focus it and press Space to open that notebook. View all notebooks opens the full shelf, which wraps covers into rows and scrolls vertically. Returning to the Desk reloads the stack. A successful open records the next sequence number after the editor has loaded the page. Canceling navigation or failing to load a notebook leaves the order intact. A new notebook, rename, color change or deletion appears there on return.
 
 The shelf highlights the selected cover. Cover color offers six presets and a custom Qt color picker. The title uses black or white ink based on the cover’s brightness. Saving a color updates only the chosen ID’s color field. The editor keeps any unsaved draft. Switching notebooks, leaving the view, or closing the app with edits prompts for Save, Discard, or Cancel. A failed save keeps the draft open. Delete prompts for confirmation with the notebook title.
 
@@ -159,17 +172,18 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 | Table | Fields |
 | --- | --- |
 | `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`, nullable `removed_at`, nullable `intended_on`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and both dates as `YYYY-MM-DD`. |
-| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color`, `content_format` as SQLite text. The format is `plain` or `html`. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
+| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color`, `content_format` as SQLite text, plus nullable `collection_id` and `last_opened_order`. The format is `plain` or `html`. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
+| `notebook_collections` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `name TEXT NOT NULL COLLATE NOCASE UNIQUE`. All is a virtual filter. |
 | `notebook_images` | `notebook_id`, `image_id`, `media_type`, `data BLOB`. The notebook and image IDs form the primary key. Deleting a notebook cascades to its own image rows. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v8 and record identity
+### Schema v10 and record identity
 
-Fresh databases start at version 8. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 10. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1–v7 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1–v9 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
 Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before changing the schema.
 
@@ -180,12 +194,14 @@ Under a SQLite write lock, MyDesk creates one backup in the data folder with a u
 - **v5 to v6** adds only nullable `intended_on`. Active and removed records retain their existing fields.
 - **v6 to v7** adds `cover_color` to notebooks with a default teal cover. The same step follows the earlier upgrades for v1–v5. Existing notebook IDs, titles and bodies stay intact.
 - **v7 to v8** adds `content_format` with default `plain` and creates `notebook_images`. Older upgrades also finish with this step. Existing text and cover colors stay intact.
+- **v8 to v9** creates `notebook_collections` and adds a nullable notebook foreign key with `ON DELETE SET NULL`. Existing notebooks start in All. Deleting a collection clears its members’ collection IDs and preserves their content, covers and images.
+- **v9 to v10** adds nullable `last_opened_order` to notebooks. Existing rows start with a null sequence. SQLite assigns the next sequence in one update after an open succeeds. The Desk sorts by descending sequence and then descending ID. The library retains its original ordering.
 
 The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
 When upgrading from v1–v3, existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
 
-All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v8 launches skip the migration and backup.
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v10 launches skip the migration and backup.
 
 A null `removed_at` identifies an active memo. Removal sets the UTC timestamp in microseconds since the Unix epoch only if the record is active. Repeated removal cannot extend the retention period. Restore matches both ID and removal timestamp, and checks the deadline inside the write transaction. Only removed memos at least 14 × 24 hours old qualify for permanent deletion. MyDesk checks at startup and every minute while running. If it is closed at expiry, cleanup takes place at the next launch. The bin stops offering restoration at the deadline.
 

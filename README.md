@@ -26,7 +26,9 @@ Click a note to edit it. Hover over the note to lift its lower-right corner and 
 
 ## Notebooks
 
-Open a notebook by its title on the Desk, or choose **View all notebooks** to browse the full shelf. Select **Cover color** for a preset or a custom color. The color saves immediately.
+Open a notebook from the Desk or choose **View all notebooks**. The library opens on **All**. Use **New collection** to group notebooks. Choose **Move to Collection** in the library or editor, or press **Shift+F10** on a focused cover. Select **No collection** to remove an assignment. Deleting a collection keeps its notebooks in **All**.
+
+The Desk puts the last notebook you opened on top of the stack. In the editor, **Sidebar** opens the notebook list. **Library** returns to the previous filter and scroll position. **Cover color** saves a preset or custom color immediately.
 
 Use the toolbar for headings, bold, italic, underline and lists. **Image** inserts a local PNG or JPEG. Each image can be up to 10 MiB, 8192 pixels per side and 16 megapixels. **Save** stores the text, formatting and images together in MyDesk’s local database. You can move the original image after insertion.
 

@@ -117,7 +117,7 @@ class NotebookStack(QWidget):
 
     def refresh(self) -> None:
         try:
-            covers = list_notebook_covers(self.database_path, limit=4)
+            covers = list_notebook_covers(self.database_path, limit=4, recent_first=True)
         except StorageError:
             covers = []
             self.empty.setText("Could not load notebooks")
@@ -151,6 +151,8 @@ class NotebookStack(QWidget):
         step = min(40, height // (count + 1))
         top = (self.stack.height() - height) // 2
         left = (self.stack.width() - width) // 2
-        for index, book in enumerate(self.books):
+        # The newest book is raised above the others, with the older titles exposed.
+        for index, book in enumerate(reversed(self.books)):
+            book.raise_()
             offset = (index - (count - 1) / 2) * 6
             book.setGeometry(left + int(offset), top + index * step, width, height - (count - 1) * step)

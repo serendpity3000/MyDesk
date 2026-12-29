@@ -120,6 +120,9 @@ class MainWindow(QMainWindow):
     def _show_page(self, index: int) -> None:
         current_page = self.pages.currentWidget()
         target_page = self.pages.widget(index)
+        if current_page is target_page is self.notebook_view:
+            self.notebook_view.return_to_library()
+            return
         if current_page is not target_page and not self._can_leave_page():
             self.navigation_buttons.button(self.pages.currentIndex()).setChecked(True)
             return

@@ -292,3 +292,30 @@ The visible Desk can take up to one refresh interval to reflect a date or priori
 | Regression suite | Pass | All 119 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** The formatted page and narrower inline-image view are in `build/dev007b-checks/screenshots`. The restart used local data. A separate system test with the network disconnected remains open.
+
+## DEV-007C — Notebook library and collections
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and native Windows Qt windows.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v9 | Pass | Fresh initialization, verified backups, repeat startup and upgrades from v1–v8 passed. A failure after adding the collection field rolled back each upgrade. The v8 fixture preserved notebook IDs, cover colors, formatted bodies and image bytes. A second Windows process reopened a migrated notebook with its image and collection membership intact. |
+| Collection management | Pass | All displayed every notebook and disabled collection rename and deletion. Tested creation, rename, blank and reserved names, duplicate names, moves and deletion. Deletion preserved the notebooks, rich text, images and covers. |
+| Navigation and drafts | Pass | Opening a cover selected its persistent ID. Switching from the editor sidebar, returning to the library, changing modules and closing the window respected draft prompts. Moving a notebook left its saved body and draft intact. A canceled return kept the editor open. |
+| Library state and layout | Pass | Returning from the editor restored the selected collection and scroll position, including after a move. Windows checks covered 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The editor header wrapped at the minimum width with the sidebar open. |
+| Regression suite | Pass | All 125 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** The library, collection view and editor with its sidebar open are in `build/dev007c-checks/screenshots`.
+
+## DEV-007C follow-up — Collection actions and recent notebooks
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and native Qt windows.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v10 | Pass | Fresh initialization, verified backups, repeat startup and upgrades from v1–v9 passed. Forced failure after adding the opening sequence rolled back every upgrade. A native v9 upgrade and a second process preserved existing IDs, formatted text, images, collection membership, covers, memo records and document metadata. |
+| Move to Collection | Pass | The visible library menu distinguished duplicate titles by ID. Moving or clearing membership refreshed the shelf and editor sidebar. Moving a notebook preserved its stored body and unsaved edits. The library action left opening order intact. |
+| Recent notebooks | Pass | Opening a notebook placed its cover in front. Reopening an earlier notebook moved it back to the top. The Desk used descending IDs for unopened notebooks. Canceled navigation and an injected load failure issued no order update. The Windows restart restored the order. |
+| Layout and regression | Pass | Verified the editor and library at 680 × 450, 900 × 580 and 1100 × 660, at 100% and 150% scaling. The editor header wrapped with the sidebar open. Returning to the library retained the filter and scroll position. All 130 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** Updated screenshots are in `build/dev007c-checks/screenshots`.

@@ -4,15 +4,15 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextListFormat
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QColorDialog,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
+    QStackedWidget,
     QMessageBox,
     QToolButton,
     QPushButton,
@@ -20,15 +20,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .notebook_covers import COVER_COLOR, NOTEBOOK_ID, CoverDelegate
+from .notebook_covers import COVER_COLOR, NOTEBOOK_ID
 from .notebook_editor import PaperEditor
+from .notebook_library import NotebookLibrary, notebook_item
 from .storage import (
     DEFAULT_COVER_COLOR,
+    NotebookCover,
     StorageError,
     create_notebook,
     delete_notebook,
-    list_notebook_covers,
     load_notebook_page,
+    record_notebook_open,
     rename_notebook,
     save_notebook,
     set_notebook_color,
@@ -48,22 +50,27 @@ class NotebookView(QWidget):
         self.database_path = database_path
         self._notebook_id: int | None = None
 
-        self.shelf = WorkspaceList()
-        self.shelf.setAccessibleName("Notebooks")
-        self.shelf.setViewMode(QListWidget.ViewMode.IconMode)
-        self.shelf.setMovement(QListWidget.Movement.Static)
-        self.shelf.setWrapping(True)
-        self.shelf.setUniformItemSizes(True)
-        self.shelf.setItemDelegate(CoverDelegate(self.shelf))
-        self.shelf.setMinimumWidth(152)
-        # Let Qt finish changing the selection before asking about unsaved edits.
-        self.shelf.currentItemChanged.connect(self._select_notebook, Qt.ConnectionType.QueuedConnection)
-        new_button = QPushButton("New notebook")
-        new_button.setProperty("role", "primary")
-        new_button.clicked.connect(self._new_notebook)
-        sidebar = QVBoxLayout()
-        sidebar.addWidget(new_button)
-        sidebar.addWidget(self.shelf)
+        self.library = NotebookLibrary(database_path)
+        self.library.opened.connect(self.open_notebook)
+        self.library.new_requested.connect(self._new_notebook)
+        self.library.moved.connect(self._membership_changed)
+        self.shelf = self.library.shelf
+        self._library_scroll = 0
+        self.switcher = WorkspaceList()
+        self.switcher.setAccessibleName("Switch notebooks")
+        self.switcher.setFixedWidth(178)
+        self.switcher.setWordWrap(True)
+        self.switcher.currentItemChanged.connect(self._select_notebook, Qt.ConnectionType.QueuedConnection)
+        self.switcher.hide()
+        self.sidebar_toggle = QPushButton("Sidebar")
+        self.sidebar_toggle.setCheckable(True)
+        self.sidebar_toggle.toggled.connect(self.switcher.setVisible)
+        self.sidebar_toggle.toggled.connect(self._arrange_header)
+        self.back_button = QPushButton("Library")
+        self.back_button.clicked.connect(self.return_to_library)
+        self.move_button = QPushButton("Move to Collection")
+        self.move_menu = QMenu(self.move_button)
+        self.move_button.setMenu(self.move_menu)
 
         self.title = TitleLabel()
         self.color_button = QPushButton("Cover color")
@@ -81,11 +88,21 @@ class NotebookView(QWidget):
         self.delete_button = QPushButton("Delete")
         self.delete_button.setProperty("role", "danger")
         self.delete_button.clicked.connect(self._delete_notebook)
-        header = QHBoxLayout()
-        header.addWidget(self.title, stretch=1)
-        header.addWidget(self.color_button)
-        header.addWidget(self.rename_button)
-        header.addWidget(self.delete_button)
+        self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.header.setSpacing(6)
+        navigation = QHBoxLayout()
+        navigation.setSpacing(6)
+        navigation.addWidget(self.back_button)
+        navigation.addWidget(self.sidebar_toggle)
+        navigation.addWidget(self.title, stretch=1)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        actions.addWidget(self.move_button)
+        actions.addWidget(self.color_button)
+        actions.addWidget(self.rename_button)
+        actions.addWidget(self.delete_button)
+        self.header.addLayout(navigation, stretch=1)
+        self.header.addLayout(actions)
 
         self.editor = PaperEditor()
         self.editor.modified.connect(self._show_modified)
@@ -102,15 +119,34 @@ class NotebookView(QWidget):
         footer.addWidget(self.save_button)
 
         page = QVBoxLayout()
-        page.addLayout(header)
+        page.addLayout(self.header)
         page.addWidget(self.toolbar)
-        page.addWidget(self.editor)
+        page.addWidget(self.editor, stretch=1)
         page.addLayout(footer)
-        layout = QHBoxLayout(self)
-        layout.setSpacing(18)
-        layout.addLayout(sidebar, stretch=2)
-        layout.addLayout(page, stretch=3)
-        self._show_notebook(None, "")
+        self.editor_page = QWidget()
+        layout = QHBoxLayout(self.editor_page)
+        layout.setSpacing(12)
+        layout.addWidget(self.switcher)
+        layout.addLayout(page, stretch=1)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.library)
+        self.pages.addWidget(self.editor_page)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.pages)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._arrange_header()
+
+    def _arrange_header(self) -> None:
+        available = self.width() - 18
+        if self.sidebar_toggle.isChecked():
+            available -= self.switcher.width() + 12
+        direction = QBoxLayout.Direction.LeftToRight if available >= 710 else QBoxLayout.Direction.TopToBottom
+        if self.header.direction() != direction:
+            self.header.setDirection(direction)
+            self.header.setStretch(0, int(direction == QBoxLayout.Direction.LeftToRight))
 
     def _format_toolbar(self) -> QWidget:
         toolbar = QWidget()
@@ -190,50 +226,71 @@ class NotebookView(QWidget):
         self.save_button.setEnabled(modified)
 
     def refresh(self) -> None:
-        try:
-            records = list_notebook_covers(self.database_path)
-            selected = next((cover.id for cover in records if cover.id == self._notebook_id), None)
-            page = None if selected is None else load_notebook_page(self.database_path, selected)
-            self.editor.load_page(page)
-        except (StorageError, ValueError) as error:
-            QMessageBox.warning(self, "Could not load notebooks", str(error))
+        self._close_editor()
+        self.library.refresh()
+
+    def _close_editor(self) -> None:
+        self.pages.setCurrentWidget(self.library)
+        self._notebook_id = None
+        self.editor.load_page(None)
+        self.sidebar_toggle.setChecked(False)
+
+    def return_to_library(self) -> None:
+        if self._notebook_id is None or not self.can_leave():
             return
-
-        with QSignalBlocker(self.shelf):
-            self.shelf.clear()
-            for cover in records:
-                self.shelf.addItem(self._shelf_item(cover.id, cover.title, cover.color))
-        self._show_notebook(selected, page.title if page else "")
-
-    @staticmethod
-    def _shelf_item(notebook_id: int, title: str, color: str) -> QListWidgetItem:
-        item = QListWidgetItem(title)
-        item.setToolTip(escape(title))
-        item.setData(NOTEBOOK_ID, notebook_id)
-        item.setData(COVER_COLOR, color)
-        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"Notebook {notebook_id}")
-        return item
+        self._close_editor()
+        self.library.refresh(self.library.collection_id)
+        self.shelf.doItemsLayout()
+        self.shelf.setFocus()
+        self.shelf.verticalScrollBar().setValue(self._library_scroll)
 
     def _restore_selection(self) -> None:
-        with QSignalBlocker(self.shelf):
-            for row in range(self.shelf.count()):
-                if self.shelf.item(row).data(NOTEBOOK_ID) == self._notebook_id:
-                    self.shelf.setCurrentRow(row)
+        with QSignalBlocker(self.switcher):
+            for row in range(self.switcher.count()):
+                if self.switcher.item(row).data(NOTEBOOK_ID) == self._notebook_id:
+                    self.switcher.setCurrentRow(row)
                     return
-            self.shelf.setCurrentRow(-1)
-            self.shelf.clearSelection()
 
-    def _show_notebook(self, notebook_id: int | None, title: str) -> None:
+    def _show_notebook(self, notebook_id: int, title: str) -> None:
+        if self._notebook_id is None:
+            self._library_scroll = self.shelf.verticalScrollBar().value()
+            with QSignalBlocker(self.switcher):
+                self.switcher.clear()
+                for cover in self.library.covers:
+                    self.switcher.addItem(self._switcher_item(cover))
         self._notebook_id = notebook_id
         self._restore_selection()
-        opened = notebook_id is not None
-        self.title.setText(title if opened else "Select or create a notebook")
-        self.toolbar.setEnabled(opened)
-        self.color_button.setEnabled(opened)
-        self.rename_button.setEnabled(opened)
-        self.delete_button.setEnabled(opened)
-        self.editor.setEnabled(opened)
+        self.title.setText(title)
         self._sync_toolbar()
+        self.library.populate_destinations(self.move_menu, notebook_id)
+        self._arrange_header()
+        self.pages.setCurrentWidget(self.editor_page)
+        self.editor.setFocus()
+        try:
+            record_notebook_open(self.database_path, notebook_id)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not update recent notebooks", str(error))
+
+    def _switcher_item(self, cover: NotebookCover):
+        item = notebook_item(cover)
+        self._update_switcher_label(item, cover)
+        return item
+
+    def _update_switcher_label(self, item, cover: NotebookCover) -> None:
+        name = dict(self.library.groups).get(cover.collection_id, "No collection")
+        item.setText(f"{cover.title}\n{name}")
+        item.setToolTip(escape(f"{cover.title} · {name}"))
+
+    def _membership_changed(self, notebook_id: int) -> None:
+        if self._notebook_id != notebook_id:
+            return
+        cover = next(c for c in self.library.covers if c.id == notebook_id)
+        for row in range(self.switcher.count()):
+            item = self.switcher.item(row)
+            if item.data(NOTEBOOK_ID) == notebook_id:
+                self._update_switcher_label(item, cover)
+                break
+        self.library.populate_destinations(self.move_menu, notebook_id)
 
     def can_leave(self) -> bool:
         if not self.editor.document().isModified():
@@ -251,8 +308,8 @@ class NotebookView(QWidget):
         return answer == buttons.Discard
 
     def _select_notebook(self) -> None:
-        item = self.shelf.currentItem()
-        if item is None:
+        item = self.switcher.currentItem()
+        if self._notebook_id is None or item is None:
             return
         self.open_notebook(item.data(NOTEBOOK_ID))
 
@@ -278,18 +335,21 @@ class NotebookView(QWidget):
         if not accepted:
             return
         try:
-            notebook_id = create_notebook(self.database_path, title)
+            notebook_id = create_notebook(self.database_path, title, collection_id=self.library.collection_id)
         except (ValueError, StorageError) as error:
             QMessageBox.warning(self, "Could not create notebook", str(error))
             return
         title = title.strip()
-        self.shelf.insertItem(0, self._shelf_item(notebook_id, title, DEFAULT_COVER_COLOR))
+        cover = NotebookCover(notebook_id, title, DEFAULT_COVER_COLOR, self.library.collection_id)
+        self.library.covers.insert(0, cover)
+        if self._notebook_id is not None:
+            with QSignalBlocker(self.switcher):
+                self.switcher.insertItem(0, self._switcher_item(cover))
         self.editor.load_page(None)
         self._show_notebook(notebook_id, title)
-        self.editor.setFocus()
 
     def _custom_color(self) -> None:
-        item = self.shelf.currentItem()
+        item = self.switcher.currentItem()
         if item is None:
             return
         color = QColorDialog.getColor(
@@ -307,11 +367,7 @@ class NotebookView(QWidget):
         except (StorageError, ValueError) as error:
             QMessageBox.warning(self, "Could not change cover color", str(error))
             return
-        for row in range(self.shelf.count()):
-            item = self.shelf.item(row)
-            if item.data(NOTEBOOK_ID) == self._notebook_id:
-                item.setData(COVER_COLOR, color.upper())
-                break
+        self.switcher.currentItem().setData(COVER_COLOR, color.upper())
 
     def _rename_notebook(self) -> None:
         if self._notebook_id is None:
@@ -328,8 +384,12 @@ class NotebookView(QWidget):
             return
         title = title.strip()
         self.title.setText(title)
-        self.shelf.currentItem().setText(title)
-        self.shelf.currentItem().setToolTip(escape(title))
+        for index, cover in enumerate(self.library.covers):
+            if cover.id == self._notebook_id:
+                updated = NotebookCover(cover.id, title, cover.color, cover.collection_id)
+                self.library.covers[index] = updated
+                self._update_switcher_label(self.switcher.currentItem(), updated)
+                break
 
     def _save(self) -> bool:
         if self._notebook_id is None:
@@ -361,7 +421,5 @@ class NotebookView(QWidget):
         except StorageError as error:
             QMessageBox.warning(self, "Could not delete notebook", str(error))
             return
-        with QSignalBlocker(self.shelf):
-            self.shelf.takeItem(self.shelf.currentRow())
-        self.editor.load_page(None)
-        self._show_notebook(None, "")
+        self.editor.document().setModified(False)
+        self.return_to_library()

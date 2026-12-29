@@ -11,7 +11,7 @@ from pathlib import Path
 from time import time_ns
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 10
 DEFAULT_COVER_COLOR = "#48776F"
 RETENTION_US = 14 * 24 * 60 * 60 * 1_000_000
 MEMO_COLORS = ("butter", "sage", "peach", "sky")
@@ -37,7 +37,15 @@ NOTEBOOKS_V3_SCHEMA = """CREATE TABLE notebooks (
 COVER_COLUMN = f"cover_color TEXT NOT NULL DEFAULT '{DEFAULT_COVER_COLOR}'"
 NOTEBOOKS_V7_SCHEMA = NOTEBOOKS_V3_SCHEMA.replace("\n)", f",\n    {COVER_COLUMN}\n)")
 FORMAT_COLUMN = "content_format TEXT NOT NULL DEFAULT 'plain' CHECK (content_format IN ('plain', 'html'))"
-NOTEBOOKS_SCHEMA = NOTEBOOKS_V7_SCHEMA.replace("\n)", f",\n    {FORMAT_COLUMN}\n)")
+NOTEBOOKS_V8_SCHEMA = NOTEBOOKS_V7_SCHEMA.replace("\n)", f",\n    {FORMAT_COLUMN}\n)")
+COLLECTIONS_SCHEMA = """CREATE TABLE notebook_collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE
+)"""
+COLLECTION_COLUMN = "collection_id INTEGER REFERENCES notebook_collections(id) ON DELETE SET NULL"
+NOTEBOOKS_V9_SCHEMA = NOTEBOOKS_V8_SCHEMA.replace("\n)", f",\n    {COLLECTION_COLUMN}\n)")
+OPEN_ORDER_COLUMN = "last_opened_order INTEGER"
+NOTEBOOKS_SCHEMA = NOTEBOOKS_V9_SCHEMA.replace("\n)", f",\n    {OPEN_ORDER_COLUMN}\n)")
 NOTEBOOK_IMAGES_SCHEMA = """CREATE TABLE notebook_images (
     notebook_id INTEGER NOT NULL REFERENCES notebooks(id) ON DELETE CASCADE,
     image_id TEXT NOT NULL,
@@ -47,6 +55,7 @@ NOTEBOOK_IMAGES_SCHEMA = """CREATE TABLE notebook_images (
 )"""
 SCHEMA_STATEMENTS = (
     MEMOS_SCHEMA,
+    COLLECTIONS_SCHEMA,
     NOTEBOOKS_SCHEMA,
     """CREATE TABLE documents (
         id INTEGER PRIMARY KEY,
@@ -161,6 +170,15 @@ def _add_rich_text(connection: sqlite3.Connection) -> None:
     connection.execute(NOTEBOOK_IMAGES_SCHEMA)
 
 
+def _add_collections(connection: sqlite3.Connection) -> None:
+    connection.execute(COLLECTIONS_SCHEMA)
+    connection.execute(f"ALTER TABLE notebooks ADD COLUMN {COLLECTION_COLUMN}")
+
+
+def _add_open_order(connection: sqlite3.Connection) -> None:
+    connection.execute(f"ALTER TABLE notebooks ADD COLUMN {OPEN_ORDER_COLUMN}")
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
@@ -200,7 +218,11 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                         _add_intended_date(connection)
                     if version < 7:
                         _add_cover_color(connection)
-                    _add_rich_text(connection)
+                    if version < 8:
+                        _add_rich_text(connection)
+                    if version < 9:
+                        _add_collections(connection)
+                    _add_open_order(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -496,14 +518,84 @@ class NotebookCover:
     id: int
     title: str
     color: str
+    collection_id: int | None
 
 
-def list_notebook_covers(database_path: Path, *, limit: int = -1) -> list[NotebookCover]:
+def list_notebook_covers(
+    database_path: Path, *, limit: int = -1, recent_first: bool = False,
+) -> list[NotebookCover]:
+    order = "last_opened_order DESC, id DESC" if recent_first else "id DESC"
     with _data_connection(database_path, "notebook") as connection:
         rows = connection.execute(
-            "SELECT id, title, cover_color FROM notebooks ORDER BY id DESC LIMIT ?", (limit,)
+            f"SELECT id, title, cover_color, collection_id FROM notebooks ORDER BY {order} LIMIT ?", (limit,)
         ).fetchall()
     return [NotebookCover(*row) for row in rows]
+
+
+def record_notebook_open(database_path: Path, notebook_id: int) -> None:
+    # Allocate and write the next sequence number in a single SQLite statement.
+    with _data_connection(database_path, "notebook") as connection:
+        updated = connection.execute(
+            """UPDATE notebooks
+               SET last_opened_order = (SELECT COALESCE(MAX(last_opened_order), 0) + 1 FROM notebooks)
+               WHERE id = ?""",
+            (notebook_id,),
+        )
+        if not updated.rowcount:
+            raise StorageError("This notebook is no longer available.")
+
+
+def list_collections(database_path: Path) -> list[tuple[int, str]]:
+    with _data_connection(database_path, "notebook collection") as connection:
+        return connection.execute("SELECT id, name FROM notebook_collections ORDER BY name, id").fetchall()
+
+
+def _collection_name(name: str) -> str:
+    name = name.strip()
+    if not name:
+        raise ValueError("Enter a collection name.")
+    if name.casefold() == "all":
+        raise ValueError("All is reserved for the complete library.")
+    return name
+
+
+def create_collection(database_path: Path, name: str) -> int:
+    with _data_connection(database_path, "notebook collection") as connection:
+        try:
+            cursor = connection.execute("INSERT INTO notebook_collections (name) VALUES (?)",
+                                        (_collection_name(name),))
+        except sqlite3.IntegrityError as error:
+            raise ValueError("A collection with this name already exists.") from error
+        return cursor.lastrowid
+
+
+def rename_collection(database_path: Path, collection_id: int, name: str) -> None:
+    with _data_connection(database_path, "notebook collection") as connection:
+        try:
+            updated = connection.execute("UPDATE notebook_collections SET name = ? WHERE id = ?",
+                                         (_collection_name(name), collection_id))
+        except sqlite3.IntegrityError as error:
+            raise ValueError("A collection with this name already exists.") from error
+        if not updated.rowcount:
+            raise StorageError("This collection is no longer available.")
+
+
+def delete_collection(database_path: Path, collection_id: int) -> None:
+    with _data_connection(database_path, "notebook collection") as connection:
+        deleted = connection.execute("DELETE FROM notebook_collections WHERE id = ?", (collection_id,))
+        if not deleted.rowcount:
+            raise StorageError("This collection is no longer available.")
+
+
+def move_notebook(database_path: Path, notebook_id: int, collection_id: int | None) -> None:
+    with _data_connection(database_path, "notebook") as connection:
+        try:
+            updated = connection.execute("UPDATE notebooks SET collection_id = ? WHERE id = ?",
+                                         (collection_id, notebook_id))
+        except sqlite3.IntegrityError as error:
+            raise StorageError("This collection is no longer available.") from error
+        if not updated.rowcount:
+            raise StorageError("This notebook is no longer available.")
 
 
 def list_notebooks(database_path: Path) -> list[tuple[int, str]]:
@@ -552,11 +644,14 @@ def _notebook_title(title: str) -> str:
     return title
 
 
-def create_notebook(database_path: Path, title: str) -> int:
+def create_notebook(database_path: Path, title: str, *, collection_id: int | None = None) -> int:
     with _data_connection(database_path, "notebook") as connection:
-        cursor = connection.execute(
-            "INSERT INTO notebooks (title) VALUES (?)", (_notebook_title(title),)
-        )
+        try:
+            cursor = connection.execute(
+                "INSERT INTO notebooks (title, collection_id) VALUES (?, ?)", (_notebook_title(title), collection_id)
+            )
+        except sqlite3.IntegrityError as error:
+            raise StorageError("This collection is no longer available.") from error
         return cursor.lastrowid
 
 

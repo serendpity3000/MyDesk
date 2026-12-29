@@ -12,7 +12,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from mydesk.notebook_editor import IMAGE_PREFIX, IMAGE_RESOURCE, MAX_IMAGE_BYTES
 from mydesk.storage import (
-    NotebookPage, create_notebook, initialize_storage, load_notebook_page, save_notebook,
+    NotebookPage, create_collection, create_notebook, delete_collection, initialize_storage,
+    load_notebook_page, move_notebook, save_notebook,
 )
 from mydesk.window import MainWindow
 
@@ -211,6 +212,22 @@ class RichNotebookTests(unittest.TestCase):
         view.save_button.click()
         self.assertFalse(editor.document().isModified())
         self.assertEqual(load_notebook_page(self.db, self.first).images, draft[2])
+
+    def test_moving_and_deleting_collections_preserve_rich_pages(self) -> None:
+        _, view = self.open_window(self.first)
+        view.editor.set_heading(1)
+        view.editor.insertPlainText("Heading")
+        view.editor.insert_image(self.image_path)
+        view.save_button.click()
+        saved = load_notebook_page(self.db, self.first)
+        group = create_collection(self.db, "Pictures")
+        move_notebook(self.db, self.first, group)
+        self.assertEqual(load_notebook_page(self.db, self.first), saved)
+        delete_collection(self.db, group)
+        self.assertEqual(load_notebook_page(initialize_storage(self.root), self.first), saved)
+        _, reopened = self.open_window(self.first)
+        self.assertEqual(reopened.editor.document().firstBlock().blockFormat().headingLevel(), 1)
+        self.assertEqual(reopened.editor.document().images, saved.images)
 
     def test_confirmed_deletion_removes_only_the_selected_notebooks_images(self) -> None:
         _, view = self.open_window(self.first)

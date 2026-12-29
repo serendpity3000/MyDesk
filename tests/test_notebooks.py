@@ -9,15 +9,22 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QColorDialog, QInputDialog, QMessageBox, QPushButton
 
 from mydesk.notebook_covers import COVER_COLOR, NOTEBOOK_ID
+from mydesk.notebook_library import COLLECTION_ID
 
 from mydesk.storage import (
     StorageError,
+    create_collection,
     create_notebook,
+    delete_collection,
     delete_notebook,
     initialize_storage,
+    list_collections,
     list_notebook_covers,
     list_notebooks,
     load_notebook,
+    move_notebook,
+    record_notebook_open,
+    rename_collection,
     rename_notebook,
     save_notebook,
     set_notebook_color,
@@ -47,6 +54,40 @@ class NotebookStorageTests(unittest.TestCase):
         delete_notebook(reopened, second)
         self.assertEqual(list_notebooks(initialize_storage(self.directory)), [(first, "Revised")])
         self.assertEqual(load_notebook(reopened, first), ("Revised", ""))
+
+    def test_recent_order_persists_and_unopened_books_use_id_order(self) -> None:
+        keys = [create_notebook(self.path, "Notes") for _ in range(6)]
+        def recent(path):
+            return [c.id for c in list_notebook_covers(path, limit=4, recent_first=True)]
+
+        self.assertEqual(recent(self.path), keys[-4:][::-1])
+        record_notebook_open(self.path, keys[0])
+        record_notebook_open(self.path, keys[2])
+        record_notebook_open(self.path, keys[0])
+        self.assertEqual(recent(initialize_storage(self.directory)), [keys[0], keys[2], keys[5], keys[4]])
+        self.assertEqual([c.id for c in list_notebook_covers(self.path)], keys[::-1])
+
+    def test_collection_validation_and_persistence(self) -> None:
+        group = create_collection(self.path, "  Lab  ")
+        other = create_collection(self.path, "Research")
+        for name in ("", " \t", "All", " ALL ", "lab"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                create_collection(self.path, name)
+            with self.assertRaises(ValueError):
+                rename_collection(self.path, other, name)
+        key = create_notebook(self.path, "Notes", collection_id=group)
+        save_notebook(self.path, key, "Body")
+        move_notebook(self.path, key, other)
+        rename_collection(self.path, other, "Fieldwork")
+        reopened = initialize_storage(self.directory)
+        self.assertEqual(list_collections(reopened), [(other, "Fieldwork"), (group, "Lab")])
+        self.assertEqual(list_notebook_covers(reopened)[0].collection_id, other)
+        delete_collection(reopened, other)
+        self.assertIsNone(list_notebook_covers(reopened)[0].collection_id)
+        self.assertEqual(load_notebook(reopened, key), ("Notes", "Body"))
+        with self.assertRaises(StorageError):
+            move_notebook(reopened, key, other)
+        self.assertIsNone(list_notebook_covers(reopened)[0].collection_id)
 
     def test_color_validation_and_persistence_are_independent_of_body(self) -> None:
         key = create_notebook(self.path, "Notes")
@@ -104,7 +145,7 @@ class NotebookWindowTests(unittest.TestCase):
         self.window.show()
         self.window.navigation_buttons.button(2).click()
         self.view = self.window.notebook_view
-        self.view.shelf.setCurrentRow(0)
+        self.view.shelf.itemClicked.emit(self.view.shelf.item(0))
         self.app.processEvents()
         self.view.editor.insertPlainText("Draft")
         self.buttons = {button.text(): button for button in self.view.findChildren(QPushButton)}
@@ -113,7 +154,7 @@ class NotebookWindowTests(unittest.TestCase):
         self.assertTrue(self.window.isVisible())
         self.assertIs(self.window.pages.currentWidget(), self.view)
         self.assertEqual(self.window.navigation_buttons.checkedId(), 2)
-        self.assertEqual(self.view.shelf.currentRow(), 0)
+        self.assertEqual(self.view.switcher.currentRow(), 0)
         self.assertEqual(self.view.title.text(), "Second")
         self.assertEqual(self.view.editor.toPlainText(), "Draft")
         self.assertTrue(self.view.editor.document().isModified())
@@ -122,12 +163,12 @@ class NotebookWindowTests(unittest.TestCase):
     def test_preset_and_custom_colors_preserve_unsaved_draft(self) -> None:
         view = self.view
         view.color_menu.actions()[1].trigger()
-        self.assertEqual(view.shelf.currentItem().data(COVER_COLOR), "#354F70")
+        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#354F70")
         self.assert_draft_preserved()
         with patch.object(QColorDialog, "getColor", return_value=QColor("#cdade8")):
             view.color_menu.actions()[-1].trigger()
         self.assert_draft_preserved()
-        self.assertEqual(view.shelf.currentItem().data(COVER_COLOR), "#CDADE8")
+        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#CDADE8")
         with patch.object(QColorDialog, "getColor", return_value=QColor()):
             view.color_menu.actions()[-1].trigger()
         with (
@@ -137,7 +178,7 @@ class NotebookWindowTests(unittest.TestCase):
             view.color_menu.actions()[0].trigger()
             warning.assert_called_once()
         self.assert_draft_preserved()
-        self.assertEqual(view.shelf.currentItem().data(COVER_COLOR), "#CDADE8")
+        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#CDADE8")
         self.assertEqual(load_notebook(self.path, self.second), ("Second", ""))
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
             self.window.navigation_buttons.button(0).click()
@@ -145,7 +186,7 @@ class NotebookWindowTests(unittest.TestCase):
         self.assertEqual(stack.books[0].cover.color, "#CDADE8")
         stack.books[0].click()
         self.assertEqual(view.editor.toPlainText(), "Draft")
-        self.assertEqual(view.shelf.currentItem().data(COVER_COLOR), "#CDADE8")
+        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#CDADE8")
 
     def test_stacked_covers_open_each_id_and_full_shelf_scrolls(self) -> None:
         self.view.save_button.click()
@@ -156,14 +197,18 @@ class NotebookWindowTests(unittest.TestCase):
         self.window.navigation_buttons.button(0).click()
         stack = self.window.desk.notebook_stack
         QTest.qWait(50)
-        self.assertEqual([book.cover.id for book in stack.books], ids[-4:][::-1])
-        for book in stack.books:
+        expected = [self.second, *ids[-3:][::-1]]
+        self.assertEqual([book.cover.id for book in stack.books], expected)
+        for key in expected:
+            book = next(book for book in stack.books if book.cover.id == key)
             point = book.mapTo(self.window, QPoint(book.width() // 2, 14))
             self.assertIs(self.window.childAt(point), book)
             QTest.mouseClick(self.window.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
-            self.assertEqual(self.view.shelf.currentItem().data(NOTEBOOK_ID), book.cover.id)
-            self.assertEqual(self.view.editor.toPlainText(), f"Body {book.cover.id}")
+            self.assertEqual(self.view.switcher.currentItem().data(NOTEBOOK_ID), book.cover.id)
+            self.assertEqual(self.view.editor.toPlainText(), "Draft" if key == self.second else f"Body {key}")
             self.window.navigation_buttons.button(0).click()
+            self.assertEqual(stack.books[0].cover.id, key)
+            self.assertIs(stack.stack.childAt(stack.books[0].geometry().center()), stack.books[0])
         stack.view_all.click()
         QTest.qWait(60)
         shelf = self.view.shelf
@@ -172,8 +217,10 @@ class NotebookWindowTests(unittest.TestCase):
         self.assertEqual(shelf.horizontalScrollBar().maximum(), 0)
         shelf.setCurrentRow(shelf.count() - 1)
         self.app.processEvents()
-        self.assertEqual(self.view.title.text(), "First")
+        self.assertIs(self.view.pages.currentWidget(), self.view.library)
         self.assertGreater(shelf.verticalScrollBar().value(), 0)
+        QTest.keyClick(shelf, Qt.Key.Key_Return)
+        self.assertEqual(self.view.title.text(), "First")
         self.window.resize(1200, 700)
         self.app.processEvents()
         self.assertEqual(shelf.currentItem().data(NOTEBOOK_ID), self.first)
@@ -181,9 +228,10 @@ class NotebookWindowTests(unittest.TestCase):
 
     def test_stack_updates_after_creation_rename_and_deletion(self) -> None:
         self.view.save_button.click()
+        self.view.back_button.click()
         with patch.object(QInputDialog, "getText", return_value=("Lab", True)):
             self.buttons["New notebook"].click()
-        new_id = self.view.shelf.currentItem().data(NOTEBOOK_ID)
+        new_id = self.view.switcher.currentItem().data(NOTEBOOK_ID)
         with patch.object(QInputDialog, "getText", return_value=("Lab notes", True)):
             self.view.rename_button.click()
         self.window.navigation_buttons.button(0).click()
@@ -195,6 +243,144 @@ class NotebookWindowTests(unittest.TestCase):
         self.window.navigation_buttons.button(0).click()
         self.assertEqual([book.cover.id for book in stack.books], [self.second, self.first])
 
+    def test_virtual_all_and_collection_management(self) -> None:
+        view = self.view
+        view.save_button.click()
+        view.back_button.click()
+        lib = view.library
+        self.assertIs(view.pages.currentWidget(), lib)
+        self.assertEqual(lib.collections.currentItem().text(), "All")
+        self.assertIsNone(lib.collection_id)
+        self.assertFalse(lib.rename_button.isEnabled())
+        self.assertFalse(lib.delete_button.isEnabled())
+        self.assertEqual(lib.shelf.count(), 2)
+        with (
+            patch.object(QInputDialog, "getText", return_value=("  ", True)),
+            patch.object(QMessageBox, "warning") as warning,
+        ):
+            lib.new_collection.click()
+            warning.assert_called_once()
+        self.assertEqual(lib.collections.count(), 1)
+        with patch.object(QInputDialog, "getText", return_value=("Study", True)):
+            lib.new_collection.click()
+        group = lib.collection_id
+        self.assertEqual(lib.shelf.count(), 0)
+        with patch.object(QInputDialog, "getText", return_value=("Projects", True)):
+            lib.rename_button.click()
+        self.assertEqual(lib.collection_id, group)
+        self.assertEqual(lib.collections.currentItem().text(), "Projects")
+        with patch.object(QInputDialog, "getText", return_value=("New book", True)):
+            lib.new_button.click()
+        view.editor.insertPlainText("New text")
+        view.save_button.click()
+        view.back_button.click()
+        self.assertEqual(lib.shelf.count(), 1)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            lib.delete_button.click()
+        self.assertEqual(lib.collection_id, group)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            lib.delete_button.click()
+        self.assertIsNone(lib.collection_id)
+        self.assertEqual(lib.shelf.count(), 3)
+        self.assertEqual(list_collections(self.path), [])
+        self.assertEqual(load_notebook(self.path, lib.shelf.item(0).data(NOTEBOOK_ID)), ("New book", "New text"))
+
+    def test_return_restores_filter_and_scroll_after_switch_and_move(self) -> None:
+        view = self.view
+        view.save_button.click()
+        group = create_collection(self.path, "Course")
+        target = create_collection(self.path, "Studio")
+        for number in range(30):
+            create_notebook(self.path, f"Notes {number}", collection_id=group)
+        view.back_button.click()
+        self.window.resize(680, 450)
+        view.library.collections.setCurrentRow(1)
+        QTest.qWait(80)
+        shelf = view.shelf
+        bar = shelf.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 250)
+        bar.setValue(250)
+        shelf.itemClicked.emit(shelf.item(8))
+        self.assertIs(view.pages.currentWidget(), view.editor_page)
+        self.assertFalse(view.switcher.isVisible())
+        view.sidebar_toggle.click()
+        self.assertTrue(view.switcher.isVisible())
+        view.switcher.setCurrentRow(10)
+        self.app.processEvents()
+        key = view.switcher.currentItem().data(NOTEBOOK_ID)
+        view.editor.insertPlainText("Unsaved draft")
+        view.move_menu.actions()[-1].trigger()
+        self.assertTrue(view.editor.document().isModified())
+        self.assertEqual(view.editor.toPlainText(), "Unsaved draft")
+        self.assertIn("Studio", view.switcher.currentItem().text())
+        self.assertEqual(shelf.count(), 29)
+        self.assertEqual(load_notebook(self.path, key)[1], "")
+        self.assertEqual(next(c.collection_id for c in list_notebook_covers(self.path) if c.id == key), target)
+        view.sidebar_toggle.click()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+            view.back_button.click()
+        self.assertIs(view.pages.currentWidget(), view.editor_page)
+        self.assertEqual(view.editor.toPlainText(), "Unsaved draft")
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
+            view.back_button.click()
+        QTest.qWait(60)
+        self.assertEqual(view.library.collection_id, group)
+        self.assertEqual(shelf.count(), 29)
+        self.assertEqual(bar.value(), 250)
+        self.assertEqual(load_notebook(self.path, key)[1], "Unsaved draft")
+        view.library.collections.setCurrentRow(2)
+        self.assertEqual(shelf.item(0).data(NOTEBOOK_ID), key)
+        view.library.collections.setCurrentRow(0)
+        self.assertEqual(shelf.count(), 32)
+
+    def test_library_move_menu_uses_ids_and_does_not_open_notebooks(self) -> None:
+        self.view.save_button.click()
+        self.view.back_button.click()
+        lib = self.view.library
+        rename_notebook(self.path, self.first, "Second")
+        group = create_collection(self.path, "Lab")
+        lib.refresh()
+        self.assertTrue(lib.move_button.isVisible())
+        self.assertEqual(lib.move_button.text(), "Move to Collection")
+        lib.move_menu.aboutToShow.emit()
+        menus = [action.menu() for action in lib.move_menu.actions()]
+        self.assertEqual(len(menus), 2)
+        self.assertNotEqual(menus[0].title(), menus[1].title())
+        menus[1].actions()[1].trigger()
+        self.assertIs(self.view.pages.currentWidget(), lib)
+        self.assertEqual(lib.shelf.item(1).data(COLLECTION_ID), group)
+        self.assertIn("Lab", lib.shelf.item(1).toolTip())
+        self.assertEqual([c.collection_id for c in list_notebook_covers(self.path)], [None, group])
+        lib.collections.setCurrentRow(1)
+        self.assertEqual(lib.shelf.count(), 1)
+        lib.move_menu.aboutToShow.emit()
+        lib.move_menu.actions()[0].menu().actions()[0].trigger()
+        self.assertEqual(lib.shelf.count(), 0)
+        self.assertIsNone(list_notebook_covers(self.path)[1].collection_id)
+        self.assertEqual(load_notebook(self.path, self.second), ("Second", "Draft"))
+        with patch("mydesk.notebooks.record_notebook_open") as record:
+            lib.collections.setCurrentRow(0)
+            lib.move_menu.aboutToShow.emit()
+            lib.move_menu.actions()[0].menu().actions()[1].trigger()
+            record.assert_not_called()
+
+    def test_failed_and_canceled_switches_leave_open_order_unchanged(self) -> None:
+        with patch("mydesk.notebooks.record_notebook_open") as record:
+            with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+                self.view.open_notebook(self.first)
+            self.assert_draft_preserved()
+            with (
+                patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard),
+                patch("mydesk.notebooks.load_notebook_page", side_effect=StorageError("Read failed")),
+            ):
+                self.view.open_notebook(self.first)
+            self.assert_draft_preserved()
+            record.assert_not_called()
+        self.view.save_button.click()
+        self.view.open_notebook(self.first)
+        self.window.navigation_buttons.button(0).click()
+        self.assertEqual(self.window.desk.notebook_stack.books[0].cover.id, self.first)
+
     def test_cancel_and_failed_save_block_switch_navigation_and_close(self) -> None:
         for answer in (QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Save):
             with (
@@ -202,8 +388,8 @@ class NotebookWindowTests(unittest.TestCase):
                 patch("mydesk.notebooks.save_notebook", side_effect=StorageError("Save failed")) as save,
             ):
                 for action in (
-                    lambda: self.view.shelf.setCurrentRow(1),
-                    self.buttons["New notebook"].click,
+                    lambda: self.view.switcher.setCurrentRow(1),
+                    self.view.back_button.click,
                     self.window.navigation_buttons.button(1).click,
                     self.window.close,
                 ):
@@ -222,7 +408,7 @@ class NotebookWindowTests(unittest.TestCase):
 
     def test_save_on_switch_and_discard_on_navigation(self) -> None:
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
-            self.view.shelf.setCurrentRow(1)
+            self.view.switcher.setCurrentRow(1)
             self.app.processEvents()
         self.assertEqual(load_notebook(self.path, self.second), ("Second", "Draft"))
         self.assertEqual(self.view.title.text(), "First")
@@ -239,7 +425,7 @@ class NotebookWindowTests(unittest.TestCase):
             patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard),
             patch.object(QInputDialog, "getText", return_value=("", False)),
         ):
-            self.buttons["New notebook"].click()
+            self.view._new_notebook()
         self.assert_draft_preserved()
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
             self.view.delete_button.click()
