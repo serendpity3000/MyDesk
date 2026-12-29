@@ -263,3 +263,17 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Regression suite | Pass | All 103 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 The visible Desk can take up to one refresh interval to reflect a date or priority change. The rollover check used a simulated clock with a real timer.
+
+## DEV-007A — Notebook covers and shelf
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and native Windows Qt windows.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v7 and preservation | Pass | Fresh initialization, upgrades from v1–v6, verified backups and repeat startup passed. An injected failure after adding the color column rolled back each upgrade. Existing notebook IDs, titles, bodies, sequence counters, memos and document rows survived. |
+| Windows startup and restart | Pass | Upgraded a temporary v6 database and reopened it in a second process. Two notebooks with identical titles retained separate bodies, including Unicode and blank lines. The customized color persisted. Memo records, a removed memo and document metadata survived. The first fixture used a pending deletion with an invalid managed PDF path. Its recovery warning blocked startup automation. The rerun used an active document row. |
+| Desk and shelf | Pass | Clicked each of four exposed titles in a stack of identical names and verified its ID and body. The shelf displayed all 14 notebooks in the scroll test. Creation, rename and confirmed deletion updated the stack on return. Keyboard activation opened the correct notebook. |
+| Color and draft safety | Pass | Preset and custom colors persisted. Canceling the picker or simulating a failed write preserved the previous color. Color changes left the stored body and unsaved draft intact. Invalid colors and stale IDs were rejected. |
+| Layout and regression | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% Windows scaling. The covers were individually clickable and shelf controls fit without horizontal scrolling. All 109 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** The Desk, shelf, preset menu and custom color picker are in `build/dev007a-checks/screenshots`.

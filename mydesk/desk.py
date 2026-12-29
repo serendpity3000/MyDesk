@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .memo_board import board_order, tear_off
+from .notebook_covers import NotebookStack
 from .sticky import StickyNote
 from .storage import Memo, StorageError, list_board_memos
 
@@ -20,25 +21,6 @@ def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5
 def _shadow(painter: QPainter, rect: QRectF, radius: int = 6) -> None:
     for offset, opacity in ((8, 16), (5, 26), (2, 40)):
         _paper(painter, rect.translated(2, offset), QColor(85, 44, 17, opacity), radius)
-
-
-def _notebook(painter: QPainter) -> None:
-    painter.rotate(8)
-    cover = QRectF(-60, -67, 119, 132)
-    _shadow(painter, cover, 8)
-    _paper(painter, cover.translated(1, 4), "#143f40", 8)
-    _paper(painter, cover.translated(0, 1), "#ffefca", 8)
-    _paper(painter, cover.translated(0, -4), "#276864", 8)
-    _paper(painter, QRectF(-60, -71, 16, 132), "#184946")
-    _paper(painter, QRectF(-42, -69, 2, 129), "#4e8980", 1)
-    _paper(painter, QRectF(-25, -45, 61, 35), "#fff3d6", 3)
-    painter.setPen(QPen(QColor("#a49374"), 1.5))
-    painter.drawLine(-15, -32, 26, -32)
-    painter.drawLine(-15, -23, 18, -23)
-    _paper(painter, QRectF(40, -71, 7, 132), "#143e3d", 2)
-    _paper(painter, QRectF(5, 62, 13, 16), "#ce6645", 1)
-    painter.setPen(QPen(QColor("#d4c498"), 2))
-    painter.drawLine(-53, -64, -53, 55)
 
 
 def _folder(painter: QPainter) -> None:
@@ -212,7 +194,9 @@ class MemoCorner(QWidget):
 
 
 class Desk(QWidget):
-    def __init__(self, titles: tuple[str, ...], show_page, database_path: Path, open_memos) -> None:
+    def __init__(
+        self, titles: tuple[str, ...], show_page, database_path: Path, open_memos, open_notebook
+    ) -> None:
         super().__init__()
         self.setObjectName("desk")
         layout = QVBoxLayout(self)
@@ -229,7 +213,9 @@ class Desk(QWidget):
         grid.setColumnStretch(1, 4)
         grid.setRowStretch(0, 6)
         grid.setRowStretch(1, 4)
-        for position, (title, draw) in enumerate(zip(titles[1:], (_notebook, _folder, _timer)), start=1):
+        self.notebook_stack = NotebookStack(database_path, open_notebook)
+        grid.addWidget(self.notebook_stack, 0, 1)
+        for position, (title, draw) in enumerate(zip(titles[2:], (_folder, _timer)), start=2):
             button = DeskButton(title, draw)
             button.clicked.connect(lambda checked=False, page=position + 1: show_page(page))
             grid.addWidget(button, *divmod(position, 2))

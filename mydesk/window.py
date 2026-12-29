@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
         self.navigation_buttons = QButtonGroup(self)
 
         self.pages = QStackedWidget()
-        self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos)
+        self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos, self._open_notebook)
         self.pages.addWidget(self.desk)
         self.memo_view = MemoView(database_path, central)
         self.desk.memo_corner.removed.connect(self.memo_view.refresh)
@@ -104,6 +104,11 @@ class MainWindow(QMainWindow):
                     self.memo_view.board.open_memo(note.memo)
                     break
 
+    def _open_notebook(self, notebook_id: int | None) -> None:
+        self._show_page(2)
+        if notebook_id is not None:
+            self.notebook_view.open_notebook(notebook_id)
+
     def _can_leave_page(self) -> bool:
         current = self.pages.currentWidget()
         if current is self.memo_view:
@@ -124,6 +129,7 @@ class MainWindow(QMainWindow):
         self.navigation_buttons.button(index).setChecked(True)
         if target_page is self.desk:
             self.desk.memo_corner.refresh()
+            self.desk.notebook_stack.refresh()
         if current_page is not target_page:
             if current_page is self.document_view:
                 self.document_view.close_reader()

@@ -2,11 +2,15 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QColorDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -14,19 +18,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .notebook_covers import COVER_COLOR, NOTEBOOK_ID, CoverDelegate
 from .storage import (
+    DEFAULT_COVER_COLOR,
     StorageError,
     create_notebook,
     delete_notebook,
-    list_notebooks,
+    list_notebook_covers,
     load_notebook,
     rename_notebook,
     save_notebook,
+    set_notebook_color,
 )
 from .theme import TitleLabel, WorkspaceList
 
 
-NOTEBOOK_ID = Qt.ItemDataRole.UserRole
+PRESET_COLORS = {
+    "Teal": DEFAULT_COVER_COLOR, "Navy": "#354F70", "Terracotta": "#A64C38",
+    "Sage": "#A6BB92", "Honey": "#E5B65A", "Lilac": "#B5A0CE",
+}
 
 
 class NotebookView(QWidget):
@@ -37,7 +47,12 @@ class NotebookView(QWidget):
 
         self.shelf = WorkspaceList()
         self.shelf.setAccessibleName("Notebooks")
-        self.shelf.setObjectName("shelf")
+        self.shelf.setViewMode(QListWidget.ViewMode.IconMode)
+        self.shelf.setMovement(QListWidget.Movement.Static)
+        self.shelf.setWrapping(True)
+        self.shelf.setUniformItemSizes(True)
+        self.shelf.setItemDelegate(CoverDelegate(self.shelf))
+        self.shelf.setMinimumWidth(152)
         # Let Qt finish changing the selection before asking about unsaved edits.
         self.shelf.currentItemChanged.connect(self._select_notebook, Qt.ConnectionType.QueuedConnection)
         new_button = QPushButton("New notebook")
@@ -48,6 +63,16 @@ class NotebookView(QWidget):
         sidebar.addWidget(self.shelf)
 
         self.title = TitleLabel()
+        self.color_button = QPushButton("Cover color")
+        self.color_menu = QMenu(self.color_button)
+        for name, color in PRESET_COLORS.items():
+            swatch = QPixmap(20, 20)
+            swatch.fill(QColor(color))
+            action = self.color_menu.addAction(QIcon(swatch), name)
+            action.triggered.connect(lambda checked=False, value=color: self._set_color(value))
+        self.color_menu.addSeparator()
+        self.color_menu.addAction("Custom color…", self._custom_color)
+        self.color_button.setMenu(self.color_menu)
         self.rename_button = QPushButton("Rename")
         self.rename_button.clicked.connect(self._rename_notebook)
         self.delete_button = QPushButton("Delete")
@@ -55,6 +80,7 @@ class NotebookView(QWidget):
         self.delete_button.clicked.connect(self._delete_notebook)
         header = QHBoxLayout()
         header.addWidget(self.title, stretch=1)
+        header.addWidget(self.color_button)
         header.addWidget(self.rename_button)
         header.addWidget(self.delete_button)
 
@@ -77,7 +103,7 @@ class NotebookView(QWidget):
         page.addLayout(footer)
         layout = QHBoxLayout(self)
         layout.setSpacing(18)
-        layout.addLayout(sidebar, stretch=1)
+        layout.addLayout(sidebar, stretch=2)
         layout.addLayout(page, stretch=3)
         self._show_notebook(None, "", "")
 
@@ -87,8 +113,8 @@ class NotebookView(QWidget):
 
     def refresh(self) -> None:
         try:
-            records = list_notebooks(self.database_path)
-            selected = next((key for key, _ in records if key == self._notebook_id), None)
+            records = list_notebook_covers(self.database_path)
+            selected = next((cover.id for cover in records if cover.id == self._notebook_id), None)
             title, body = ("", "") if selected is None else load_notebook(self.database_path, selected)
         except StorageError as error:
             QMessageBox.warning(self, "Could not load notebooks", str(error))
@@ -96,15 +122,17 @@ class NotebookView(QWidget):
 
         with QSignalBlocker(self.shelf):
             self.shelf.clear()
-            for notebook_id, name in records:
-                self.shelf.addItem(self._shelf_item(notebook_id, name))
+            for cover in records:
+                self.shelf.addItem(self._shelf_item(cover.id, cover.title, cover.color))
         self._show_notebook(selected, title, body)
 
     @staticmethod
-    def _shelf_item(notebook_id: int, title: str) -> QListWidgetItem:
+    def _shelf_item(notebook_id: int, title: str, color: str) -> QListWidgetItem:
         item = QListWidgetItem(title)
         item.setToolTip(escape(title))
         item.setData(NOTEBOOK_ID, notebook_id)
+        item.setData(COVER_COLOR, color)
+        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"Notebook {notebook_id}")
         return item
 
     def _restore_selection(self) -> None:
@@ -121,6 +149,7 @@ class NotebookView(QWidget):
         self._restore_selection()
         opened = notebook_id is not None
         self.title.setText(title if opened else "Select or create a notebook")
+        self.color_button.setEnabled(opened)
         self.rename_button.setEnabled(opened)
         self.delete_button.setEnabled(opened)
         self.editor.setEnabled(opened)
@@ -145,9 +174,13 @@ class NotebookView(QWidget):
 
     def _select_notebook(self) -> None:
         item = self.shelf.currentItem()
-        if item is None or item.data(NOTEBOOK_ID) == self._notebook_id:
+        if item is None:
             return
-        notebook_id = item.data(NOTEBOOK_ID)
+        self.open_notebook(item.data(NOTEBOOK_ID))
+
+    def open_notebook(self, notebook_id: int) -> None:
+        if notebook_id == self._notebook_id:
+            return
         if not self.can_leave():
             self._restore_selection()
             return
@@ -171,9 +204,34 @@ class NotebookView(QWidget):
             QMessageBox.warning(self, "Could not create notebook", str(error))
             return
         title = title.strip()
-        self.shelf.insertItem(0, self._shelf_item(notebook_id, title))
+        self.shelf.insertItem(0, self._shelf_item(notebook_id, title, DEFAULT_COVER_COLOR))
         self._show_notebook(notebook_id, title, "")
         self.editor.setFocus()
+
+    def _custom_color(self) -> None:
+        item = self.shelf.currentItem()
+        if item is None:
+            return
+        color = QColorDialog.getColor(
+            QColor(item.data(COVER_COLOR)), self, "Notebook cover color",
+            QColorDialog.ColorDialogOption.DontUseNativeDialog,
+        )
+        if color.isValid():
+            self._set_color(color.name())
+
+    def _set_color(self, color: str) -> None:
+        if self._notebook_id is None:
+            return
+        try:
+            set_notebook_color(self.database_path, self._notebook_id, color)
+        except (StorageError, ValueError) as error:
+            QMessageBox.warning(self, "Could not change cover color", str(error))
+            return
+        for row in range(self.shelf.count()):
+            item = self.shelf.item(row)
+            if item.data(NOTEBOOK_ID) == self._notebook_id:
+                item.setData(COVER_COLOR, color.upper())
+                break
 
     def _rename_notebook(self) -> None:
         if self._notebook_id is None:

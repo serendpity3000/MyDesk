@@ -24,6 +24,10 @@ Open **Create Memo** to write a note for today, tomorrow or a day you select in 
 
 Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. Use the upper-right **Rubbish bin** icon to restore a note within 14 days. Close the panel with **Escape** or **Close**.
 
+## Notebooks
+
+Open a notebook by its title on the Desk, or choose **View all notebooks** to browse the full shelf. Select **Cover color** for a preset or a custom color. The color saves immediately. Use **Save** for your text.
+
 ## Focus mode
 
 Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings.

@@ -34,9 +34,9 @@ The focus module keeps its session state in memory while the application is open
 
 ## 2. Workspace design and wireframes
 
-The Desk uses an oak surface with three original Qt illustrations for Notebooks, Documents, and Focus. The left column and top row each receive six of ten layout shares, giving up to four of today’s memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
+The Desk uses an oak surface with original Qt illustrations for Documents and Focus. The upper-right stack shows up to four saved notebooks, newest first. The left column and top row each receive six of ten layout shares, giving up to four of today’s memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
 
-The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The notebook shelf retains its spine detail. Long titles and list previews use an ellipsis and a tooltip.
+The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The Desk and shelf use the same Qt cover drawing. Long titles have a full-title tooltip.
 
 The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. Editors, lists, and the PDF reader expand with the window. The Focus completion banner stays above the active page. Bracketed labels in the wireframes show controls.
 
@@ -47,8 +47,8 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 |                             MyDesk                             |
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
-|  | [Note]  [Note]         |   | Notebook shelf              |  |
-|  | [Note]  [Note]         |   | [Notebooks]                 |  |
+|  | [Note]  [Note]         |   | Overlapping covers          |  |
+|  | [Note]  [Note]         |   | [View all notebooks]        |  |
 |  | [View all · 7]         |   |                             |  |
 |  +------------------------+   +-----------------------------+  |
 |                                                                |
@@ -100,7 +100,7 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
 |----------------------------------------------------------------|
 | [New notebook]            | Algorithms                         |
-|                           | [Rename] [Delete]                  |
+|                           | [Cover color] [Rename] [Delete]    |
 | [Algorithms]              | [Plain-text editor]                |
 | [Lecture notes]           |                                    |
 | [Project journal]         |                                    |
@@ -109,7 +109,9 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 +----------------------------------------------------------------+
 ```
 
-Each named item has its own notebook cover or spine and a visible selected state. Switching notebooks, leaving the view, or closing the app with edits prompts for Save, Discard, or Cancel. A failed save keeps the draft open. Delete prompts for confirmation with the notebook title.
+Each cover has its own notebook ID. Click an exposed title on the Desk or focus it and press Space to open that notebook. View all notebooks opens the full shelf, which wraps covers into rows and scrolls vertically. Returning to the Desk reloads the stack. A new notebook, rename, color change or deletion appears there on return.
+
+The shelf highlights the selected cover. Cover color offers six presets and a custom Qt color picker. The title uses black or white ink based on the cover’s brightness. Saving a color updates only the chosen ID’s color field. The editor keeps any unsaved draft. Switching notebooks, leaving the view, or closing the app with edits prompts for Save, Discard, or Cancel. A failed save keeps the draft open. Delete prompts for confirmation with the notebook title.
 
 ### Documents
 
@@ -157,16 +159,16 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 | P0 table | Fields |
 | --- | --- |
 | `memos` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `body`, nullable `scheduled_at`, `color`, nullable `posted_on`, nullable `removed_at`, nullable `intended_on`. Store local event times as `YYYY-MM-DDTHH:MM:SS` and both dates as `YYYY-MM-DD`. |
-| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body` as SQLite text. Trim titles and reject blank names. A new notebook starts with an empty body. |
+| `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color` as SQLite text. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
 | `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v6 and record identity
+### Schema v7 and record identity
 
-Fresh databases start at version 6. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 7. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1–v5 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1–v6 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
 Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before changing the schema.
 
@@ -176,11 +178,13 @@ Under a SQLite write lock, MyDesk creates one backup in the data folder with a u
 - **v4 to v6** adds `removed_at` and `intended_on`. All existing memos remain active.
 - **v5 to v6** adds only nullable `intended_on`. Active and removed records retain their existing fields.
 
+- **v6 to v7** adds `cover_color` to notebooks with a default teal cover. The same step follows the earlier upgrades for v1–v5. Existing notebook IDs, titles and bodies stay intact.
+
 The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
 When upgrading from v1–v3, existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
 
-All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v6 launches skip the migration and backup.
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v7 launches skip the migration and backup.
 
 A null `removed_at` identifies an active memo. Removal sets the UTC timestamp in microseconds since the Unix epoch only if the record is active. Repeated removal cannot extend the retention period. Restore matches both ID and removal timestamp, and checks the deadline inside the write transaction. Only removed memos at least 14 × 24 hours old qualify for permanent deletion. MyDesk checks at startup and every minute while running. If it is closed at expiry, cleanup takes place at the next launch. The bin stops offering restoration at the deadline.
 
@@ -188,7 +192,7 @@ The editor checks the visible date and time text for unsaved changes. Save valid
 
 ### Notebook editing and future formats
 
-The notebook shelf loads IDs and titles. Selecting an item loads its body into a plain-text editor. Rename updates the title independently of the draft. Save writes the body and clears the unsaved indicator only after the write succeeds. Cancel or a failed save keeps the current notebook and its draft open.
+The notebook shelf loads IDs, titles and colors. Selecting an item loads its body into a plain-text editor. Rename updates the title independently of the draft. Save writes the body and clears the unsaved indicator only after the write succeeds. Cancel or a failed save keeps the current notebook and its draft open.
 
 The following steps are planned for P1.
 

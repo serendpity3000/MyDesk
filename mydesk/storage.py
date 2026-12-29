@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import tempfile
 from collections.abc import Iterator
@@ -10,7 +11,8 @@ from pathlib import Path
 from time import time_ns
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+DEFAULT_COVER_COLOR = "#48776F"
 RETENTION_US = 14 * 24 * 60 * 60 * 1_000_000
 MEMO_COLORS = ("butter", "sage", "peach", "sky")
 MEMOS_V2_SCHEMA = """CREATE TABLE memos (
@@ -27,11 +29,13 @@ MEMOS_V4_SCHEMA = """CREATE TABLE memos (
 )"""
 MEMOS_V5_SCHEMA = MEMOS_V4_SCHEMA.replace("posted_on TEXT", "posted_on TEXT,\n    removed_at INTEGER")
 MEMOS_SCHEMA = MEMOS_V5_SCHEMA.replace("removed_at INTEGER", "removed_at INTEGER,\n    intended_on TEXT")
-NOTEBOOKS_SCHEMA = """CREATE TABLE notebooks (
+NOTEBOOKS_V3_SCHEMA = """CREATE TABLE notebooks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT ''
 )"""
+COVER_COLUMN = f"cover_color TEXT NOT NULL DEFAULT '{DEFAULT_COVER_COLOR}'"
+NOTEBOOKS_SCHEMA = NOTEBOOKS_V3_SCHEMA.replace("\n)", f",\n    {COVER_COLUMN}\n)")
 SCHEMA_STATEMENTS = (
     MEMOS_SCHEMA,
     NOTEBOOKS_SCHEMA,
@@ -64,7 +68,7 @@ def _check_schema(connection: sqlite3.Connection) -> int:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise StorageError("This database needs a newer version of MyDesk.")
-    if version in (1, 2, 3, 4, 5, SCHEMA_VERSION):
+    if 1 <= version <= SCHEMA_VERSION:
         return version
 
     existing_object = connection.execute(
@@ -106,7 +110,7 @@ def _migrate_memos(connection: sqlite3.Connection) -> None:
 
 def _migrate_notebooks(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE notebooks RENAME TO notebooks_old")
-    connection.execute(NOTEBOOKS_SCHEMA)
+    connection.execute(NOTEBOOKS_V3_SCHEMA)
     connection.execute(
         "INSERT INTO notebooks (id, title, body) SELECT id, title, body FROM notebooks_old"
     )
@@ -132,6 +136,10 @@ def _add_intended_date(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE memos ADD COLUMN intended_on TEXT")
 
 
+def _add_cover_color(connection: sqlite3.Connection) -> None:
+    connection.execute(f"ALTER TABLE notebooks ADD COLUMN {COVER_COLUMN}")
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
@@ -143,7 +151,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
             if version == SCHEMA_VERSION:
                 documents_directory.mkdir(exist_ok=True)
                 return database_path
-            if version in (1, 2, 3, 4, 5) and not allow_upgrade:
+            if version and not allow_upgrade:
                 raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
 
         documents_directory.mkdir(parents=True, exist_ok=True)
@@ -155,7 +163,7 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                 if version == 0:
                     for statement in SCHEMA_STATEMENTS:
                         connection.execute(statement)
-                elif version in (1, 2, 3, 4, 5):
+                elif version < SCHEMA_VERSION:
                     if not allow_upgrade:
                         raise UpgradeRequired("Close all older MyDesk instances before upgrading.")
                     _backup_database(database_path, version)
@@ -167,7 +175,9 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                         _add_memo_metadata(connection)
                     if version < 5:
                         _add_removal_time(connection)
-                    _add_intended_date(connection)
+                    if version < 6:
+                        _add_intended_date(connection)
+                    _add_cover_color(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -458,6 +468,21 @@ def delete_schedule_memo(database_path: Path, memo_id: int) -> None:
     remove_memo(database_path, memo_id, scheduled=True)
 
 
+@dataclass(frozen=True)
+class NotebookCover:
+    id: int
+    title: str
+    color: str
+
+
+def list_notebook_covers(database_path: Path, *, limit: int = -1) -> list[NotebookCover]:
+    with _data_connection(database_path, "notebook") as connection:
+        rows = connection.execute(
+            "SELECT id, title, cover_color FROM notebooks ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [NotebookCover(*row) for row in rows]
+
+
 def list_notebooks(database_path: Path) -> list[tuple[int, str]]:
     with _data_connection(database_path, "notebook") as connection:
         return connection.execute("SELECT id, title FROM notebooks ORDER BY id DESC").fetchall()
@@ -492,6 +517,17 @@ def rename_notebook(database_path: Path, notebook_id: int, title: str) -> None:
     with _data_connection(database_path, "notebook") as connection:
         updated = connection.execute(
             "UPDATE notebooks SET title = ? WHERE id = ?", (_notebook_title(title), notebook_id)
+        )
+        if updated.rowcount == 0:
+            raise StorageError("This notebook is no longer available.")
+
+
+def set_notebook_color(database_path: Path, notebook_id: int, color: str) -> None:
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ValueError("Choose a color in #RRGGBB format.")
+    with _data_connection(database_path, "notebook") as connection:
+        updated = connection.execute(
+            "UPDATE notebooks SET cover_color = ? WHERE id = ?", (color.upper(), notebook_id)
         )
         if updated.rowcount == 0:
             raise StorageError("This notebook is no longer available.")
