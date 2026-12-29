@@ -2,16 +2,13 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextListFormat
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTextListFormat
 from PySide6.QtWidgets import (
-    QBoxLayout,
-    QColorDialog,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QMenu,
     QStackedWidget,
     QMessageBox,
     QToolButton,
@@ -20,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .notebook_covers import COVER_COLOR, NOTEBOOK_ID
+from .notebook_covers import NOTEBOOK_ID
 from .notebook_editor import PaperEditor
 from .notebook_library import NotebookLibrary, notebook_item
 from .storage import (
@@ -28,20 +25,43 @@ from .storage import (
     NotebookCover,
     StorageError,
     create_notebook,
-    delete_notebook,
     load_notebook_page,
     record_notebook_open,
-    rename_notebook,
     save_notebook,
-    set_notebook_color,
 )
 from .theme import TitleLabel, WorkspaceList
 
 
-PRESET_COLORS = {
-    "Teal": DEFAULT_COVER_COLOR, "Navy": "#354F70", "Terracotta": "#A64C38",
-    "Sage": "#A6BB92", "Honey": "#E5B65A", "Lilac": "#B5A0CE",
-}
+def _navigation_button(label: str, *, sidebar: bool = False) -> QToolButton:
+    icon = QPixmap(24, 24)
+    icon.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(icon)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor("#233b39"), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    if sidebar:
+        painter.drawRoundedRect(3, 4, 18, 16, 2, 2)
+        painter.drawLine(10, 4, 10, 20)
+        painter.drawLine(6, 9, 7, 9)
+        painter.drawLine(6, 13, 7, 13)
+    else:
+        painter.drawLine(4, 12, 20, 12)
+        painter.drawLine(4, 12, 11, 5)
+        painter.drawLine(4, 12, 11, 19)
+    painter.end()
+    button = QToolButton()
+    button.setIcon(QIcon(icon))
+    button.setAccessibleName(label)
+    button.setToolTip(label)
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    button.setFixedSize(36, 34)
+    button.setStyleSheet("""
+        QToolButton { background: transparent; border: 2px solid transparent; border-radius: 6px; }
+        QToolButton:checked, QToolButton:hover { background: #dcebe6; }
+        QToolButton:focus { border-color: #994818; }
+    """)
+    return button
 
 
 class NotebookView(QWidget):
@@ -53,7 +73,6 @@ class NotebookView(QWidget):
         self.library = NotebookLibrary(database_path)
         self.library.opened.connect(self.open_notebook)
         self.library.new_requested.connect(self._new_notebook)
-        self.library.moved.connect(self._membership_changed)
         self.shelf = self.library.shelf
         self._library_scroll = 0
         self.switcher = WorkspaceList()
@@ -62,47 +81,17 @@ class NotebookView(QWidget):
         self.switcher.setWordWrap(True)
         self.switcher.currentItemChanged.connect(self._select_notebook, Qt.ConnectionType.QueuedConnection)
         self.switcher.hide()
-        self.sidebar_toggle = QPushButton("Sidebar")
+        self.sidebar_toggle = _navigation_button("Toggle notebook sidebar", sidebar=True)
         self.sidebar_toggle.setCheckable(True)
         self.sidebar_toggle.toggled.connect(self.switcher.setVisible)
-        self.sidebar_toggle.toggled.connect(self._arrange_header)
-        self.back_button = QPushButton("Library")
+        self.back_button = _navigation_button("Back to notebook library")
         self.back_button.clicked.connect(self.return_to_library)
-        self.move_button = QPushButton("Move to Collection")
-        self.move_menu = QMenu(self.move_button)
-        self.move_button.setMenu(self.move_menu)
-
         self.title = TitleLabel()
-        self.color_button = QPushButton("Cover color")
-        self.color_menu = QMenu(self.color_button)
-        for name, color in PRESET_COLORS.items():
-            swatch = QPixmap(20, 20)
-            swatch.fill(QColor(color))
-            action = self.color_menu.addAction(QIcon(swatch), name)
-            action.triggered.connect(lambda checked=False, value=color: self._set_color(value))
-        self.color_menu.addSeparator()
-        self.color_menu.addAction("Custom color…", self._custom_color)
-        self.color_button.setMenu(self.color_menu)
-        self.rename_button = QPushButton("Rename")
-        self.rename_button.clicked.connect(self._rename_notebook)
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.setProperty("role", "danger")
-        self.delete_button.clicked.connect(self._delete_notebook)
-        self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.header.setSpacing(6)
-        navigation = QHBoxLayout()
-        navigation.setSpacing(6)
-        navigation.addWidget(self.back_button)
-        navigation.addWidget(self.sidebar_toggle)
-        navigation.addWidget(self.title, stretch=1)
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
-        actions.addWidget(self.move_button)
-        actions.addWidget(self.color_button)
-        actions.addWidget(self.rename_button)
-        actions.addWidget(self.delete_button)
-        self.header.addLayout(navigation, stretch=1)
-        self.header.addLayout(actions)
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        header.addWidget(self.back_button)
+        header.addWidget(self.sidebar_toggle)
+        header.addWidget(self.title, stretch=1)
 
         self.editor = PaperEditor()
         self.editor.modified.connect(self._show_modified)
@@ -119,7 +108,7 @@ class NotebookView(QWidget):
         footer.addWidget(self.save_button)
 
         page = QVBoxLayout()
-        page.addLayout(self.header)
+        page.addLayout(header)
         page.addWidget(self.toolbar)
         page.addWidget(self.editor, stretch=1)
         page.addLayout(footer)
@@ -134,19 +123,6 @@ class NotebookView(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.pages)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._arrange_header()
-
-    def _arrange_header(self) -> None:
-        available = self.width() - 18
-        if self.sidebar_toggle.isChecked():
-            available -= self.switcher.width() + 12
-        direction = QBoxLayout.Direction.LeftToRight if available >= 710 else QBoxLayout.Direction.TopToBottom
-        if self.header.direction() != direction:
-            self.header.setDirection(direction)
-            self.header.setStretch(0, int(direction == QBoxLayout.Direction.LeftToRight))
 
     def _format_toolbar(self) -> QWidget:
         toolbar = QWidget()
@@ -262,8 +238,6 @@ class NotebookView(QWidget):
         self._restore_selection()
         self.title.setText(title)
         self._sync_toolbar()
-        self.library.populate_destinations(self.move_menu, notebook_id)
-        self._arrange_header()
         self.pages.setCurrentWidget(self.editor_page)
         self.editor.setFocus()
         try:
@@ -280,17 +254,6 @@ class NotebookView(QWidget):
         name = dict(self.library.groups).get(cover.collection_id, "No collection")
         item.setText(f"{cover.title}\n{name}")
         item.setToolTip(escape(f"{cover.title} · {name}"))
-
-    def _membership_changed(self, notebook_id: int) -> None:
-        if self._notebook_id != notebook_id:
-            return
-        cover = next(c for c in self.library.covers if c.id == notebook_id)
-        for row in range(self.switcher.count()):
-            item = self.switcher.item(row)
-            if item.data(NOTEBOOK_ID) == notebook_id:
-                self._update_switcher_label(item, cover)
-                break
-        self.library.populate_destinations(self.move_menu, notebook_id)
 
     def can_leave(self) -> bool:
         if not self.editor.document().isModified():
@@ -348,49 +311,6 @@ class NotebookView(QWidget):
         self.editor.load_page(None)
         self._show_notebook(notebook_id, title)
 
-    def _custom_color(self) -> None:
-        item = self.switcher.currentItem()
-        if item is None:
-            return
-        color = QColorDialog.getColor(
-            QColor(item.data(COVER_COLOR)), self, "Notebook cover color",
-            QColorDialog.ColorDialogOption.DontUseNativeDialog,
-        )
-        if color.isValid():
-            self._set_color(color.name())
-
-    def _set_color(self, color: str) -> None:
-        if self._notebook_id is None:
-            return
-        try:
-            set_notebook_color(self.database_path, self._notebook_id, color)
-        except (StorageError, ValueError) as error:
-            QMessageBox.warning(self, "Could not change cover color", str(error))
-            return
-        self.switcher.currentItem().setData(COVER_COLOR, color.upper())
-
-    def _rename_notebook(self) -> None:
-        if self._notebook_id is None:
-            return
-        title, accepted = QInputDialog.getText(
-            self, "Rename notebook", "Notebook title", text=self.title.text()
-        )
-        if not accepted:
-            return
-        try:
-            rename_notebook(self.database_path, self._notebook_id, title)
-        except (ValueError, StorageError) as error:
-            QMessageBox.warning(self, "Could not rename notebook", str(error))
-            return
-        title = title.strip()
-        self.title.setText(title)
-        for index, cover in enumerate(self.library.covers):
-            if cover.id == self._notebook_id:
-                updated = NotebookCover(cover.id, title, cover.color, cover.collection_id)
-                self.library.covers[index] = updated
-                self._update_switcher_label(self.switcher.currentItem(), updated)
-                break
-
     def _save(self) -> bool:
         if self._notebook_id is None:
             return False
@@ -402,24 +322,3 @@ class NotebookView(QWidget):
             return False
         self.editor.document().setModified(False)
         return True
-
-    def _delete_notebook(self) -> None:
-        if self._notebook_id is None:
-            return
-        buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(
-            self,
-            "Delete notebook",
-            f'Delete "{self.title.text()}" and all its contents, including unsaved changes?',
-            buttons.Yes | buttons.Cancel,
-            buttons.Cancel,
-        )
-        if answer != buttons.Yes:
-            return
-        try:
-            delete_notebook(self.database_path, self._notebook_id)
-        except StorageError as error:
-            QMessageBox.warning(self, "Could not delete notebook", str(error))
-            return
-        self.editor.document().setModified(False)
-        self.return_to_library()

@@ -237,11 +237,17 @@ class RichNotebookTests(unittest.TestCase):
             view.save_button.click()
         first_page = load_notebook_page(self.db, self.first)
         view.editor.insertPlainText("Unfinished")
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
-            view.delete_button.click()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+            view.back_button.click()
         self.assertTrue(view.editor.document().isModified())
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
+            view.back_button.click()
+        delete_action = view.library.cover_menu(self.second).actions()[-1]
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            delete_action.trigger()
+        self.assertEqual(len(load_notebook_page(self.db, self.second).images), 1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            view.delete_button.click()
+            delete_action.trigger()
         self.assertEqual(load_notebook_page(self.db, self.first), first_page)
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT notebook_id FROM notebook_images").fetchall(), [(self.first,)])

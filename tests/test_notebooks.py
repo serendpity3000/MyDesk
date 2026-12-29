@@ -160,28 +160,33 @@ class NotebookWindowTests(unittest.TestCase):
         self.assertTrue(self.view.editor.document().isModified())
         self.assertTrue(self.view.save_button.isEnabled())
 
-    def test_preset_and_custom_colors_preserve_unsaved_draft(self) -> None:
+    def test_preset_and_custom_colors_from_cover_menu(self) -> None:
         view = self.view
-        view.color_menu.actions()[1].trigger()
-        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#354F70")
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
+            view.back_button.click()
         self.assert_draft_preserved()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
+            view.back_button.click()
+        menu = view.library.cover_menu(self.second)
+        self.assertEqual([a.text() for a in menu.actions() if not a.isSeparator()],
+                         ["Change cover color", "Rename", "Move to collection", "Export as", "Delete notebook"])
+        colors = menu.actions()[0].menu()
+        colors.actions()[1].trigger()
+        self.assertEqual(view.shelf.item(0).data(COVER_COLOR), "#354F70")
         with patch.object(QColorDialog, "getColor", return_value=QColor("#cdade8")):
-            view.color_menu.actions()[-1].trigger()
-        self.assert_draft_preserved()
-        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#CDADE8")
+            colors.actions()[-1].trigger()
+        self.assertEqual(view.shelf.item(0).data(COVER_COLOR), "#CDADE8")
         with patch.object(QColorDialog, "getColor", return_value=QColor()):
-            view.color_menu.actions()[-1].trigger()
+            colors.actions()[-1].trigger()
         with (
-            patch("mydesk.notebooks.set_notebook_color", side_effect=StorageError("Write failed")),
+            patch("mydesk.notebook_library.set_notebook_color", side_effect=StorageError("Write failed")),
             patch.object(QMessageBox, "warning") as warning,
         ):
-            view.color_menu.actions()[0].trigger()
+            colors.actions()[0].trigger()
             warning.assert_called_once()
-        self.assert_draft_preserved()
-        self.assertEqual(view.switcher.currentItem().data(COVER_COLOR), "#CDADE8")
-        self.assertEqual(load_notebook(self.path, self.second), ("Second", ""))
-        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
-            self.window.navigation_buttons.button(0).click()
+        self.assertEqual(view.shelf.item(0).data(COVER_COLOR), "#CDADE8")
+        self.assertEqual(load_notebook(self.path, self.second), ("Second", "Draft"))
+        self.window.navigation_buttons.button(0).click()
         stack = self.window.desk.notebook_stack
         self.assertEqual(stack.books[0].cover.color, "#CDADE8")
         stack.books[0].click()
@@ -232,14 +237,15 @@ class NotebookWindowTests(unittest.TestCase):
         with patch.object(QInputDialog, "getText", return_value=("Lab", True)):
             self.buttons["New notebook"].click()
         new_id = self.view.switcher.currentItem().data(NOTEBOOK_ID)
+        self.view.back_button.click()
         with patch.object(QInputDialog, "getText", return_value=("Lab notes", True)):
-            self.view.rename_button.click()
+            self.view.library.cover_menu(new_id).actions()[1].trigger()
         self.window.navigation_buttons.button(0).click()
         stack = self.window.desk.notebook_stack
         self.assertEqual((stack.books[0].cover.id, stack.books[0].text()), (new_id, "Lab notes"))
-        stack.books[0].click()
+        stack.view_all.click()
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            self.view.delete_button.click()
+            self.view.library.cover_menu(new_id).actions()[-1].trigger()
         self.window.navigation_buttons.button(0).click()
         self.assertEqual([book.cover.id for book in stack.books], [self.second, self.first])
 
@@ -309,13 +315,9 @@ class NotebookWindowTests(unittest.TestCase):
         self.app.processEvents()
         key = view.switcher.currentItem().data(NOTEBOOK_ID)
         view.editor.insertPlainText("Unsaved draft")
-        view.move_menu.actions()[-1].trigger()
         self.assertTrue(view.editor.document().isModified())
         self.assertEqual(view.editor.toPlainText(), "Unsaved draft")
-        self.assertIn("Studio", view.switcher.currentItem().text())
-        self.assertEqual(shelf.count(), 29)
         self.assertEqual(load_notebook(self.path, key)[1], "")
-        self.assertEqual(next(c.collection_id for c in list_notebook_covers(self.path) if c.id == key), target)
         view.sidebar_toggle.click()
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel):
             view.back_button.click()
@@ -325,6 +327,10 @@ class NotebookWindowTests(unittest.TestCase):
             view.back_button.click()
         QTest.qWait(60)
         self.assertEqual(view.library.collection_id, group)
+        self.assertEqual(shelf.count(), 30)
+        self.assertEqual(bar.value(), 250)
+        view.library.cover_menu(key).actions()[2].menu().actions()[-1].trigger()
+        self.assertEqual(next(c.collection_id for c in list_notebook_covers(self.path) if c.id == key), target)
         self.assertEqual(shelf.count(), 29)
         self.assertEqual(bar.value(), 250)
         self.assertEqual(load_notebook(self.path, key)[1], "Unsaved draft")
@@ -363,6 +369,38 @@ class NotebookWindowTests(unittest.TestCase):
             lib.move_menu.aboutToShow.emit()
             lib.move_menu.actions()[0].menu().actions()[1].trigger()
             record.assert_not_called()
+
+    def test_navigation_icons_and_recent_order_in_all_and_collection(self) -> None:
+        view = self.view
+        view.save_button.click()
+        view.back_button.click()
+        group = create_collection(self.path, "Study")
+        for key in (self.first, self.second):
+            move_notebook(self.path, key, group)
+        view.library.refresh(group)
+        self.assertEqual(view.shelf.item(0).data(NOTEBOOK_ID), self.second)
+        view.shelf.itemClicked.emit(view.shelf.item(1))
+        for button in (view.back_button, view.sidebar_toggle):
+            self.assertFalse(button.icon().isNull())
+            self.assertTrue(button.accessibleName() and button.toolTip())
+        QTest.keyClick(view.sidebar_toggle, Qt.Key.Key_Space)
+        self.assertTrue(view.switcher.isVisible())
+        QTest.keyClick(view.back_button, Qt.Key.Key_Space)
+        self.assertEqual(view.library.collection_id, group)
+        self.assertEqual(view.shelf.item(0).data(NOTEBOOK_ID), self.first)
+        view.library.collections.setCurrentRow(0)
+        self.assertEqual(view.shelf.item(0).data(NOTEBOOK_ID), self.first)
+        self.window.navigation_buttons.button(0).click()
+        self.window.navigation_buttons.button(2).click()
+        self.assertEqual(view.shelf.item(0).data(NOTEBOOK_ID), self.first)
+
+        reopened = MainWindow(initialize_storage(self.path.parent))
+        self.addCleanup(reopened.deleteLater)
+        reopened.navigation_buttons.button(2).click()
+        library = reopened.notebook_view.library
+        for row in (0, 1):
+            library.collections.setCurrentRow(row)
+            self.assertEqual(library.shelf.item(0).data(NOTEBOOK_ID), self.first)
 
     def test_failed_and_canceled_switches_leave_open_order_unchanged(self) -> None:
         with patch("mydesk.notebooks.record_notebook_open") as record:
@@ -427,10 +465,12 @@ class NotebookWindowTests(unittest.TestCase):
         ):
             self.view._new_notebook()
         self.assert_draft_preserved()
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Save):
+            self.view.back_button.click()
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
-            self.view.delete_button.click()
+            self.view.library.cover_menu(self.second).actions()[-1].trigger()
         self.assertIn("Second", prompt.call_args.args[2])
-        self.assert_draft_preserved()
+        self.assertEqual(load_notebook(self.path, self.second), ("Second", "Draft"))
         self.assertEqual(len(list_notebooks(self.path)), 2)
 
     def test_stale_save_keeps_draft_and_reports_error(self) -> None:

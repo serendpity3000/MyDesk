@@ -319,3 +319,18 @@ The visible Desk can take up to one refresh interval to reflect a date or priori
 | Layout and regression | Pass | Verified the editor and library at 680 × 450, 900 × 580 and 1100 × 660, at 100% and 150% scaling. The editor header wrapped with the sidebar open. Returning to the library retained the filter and scroll position. All 130 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** Updated screenshots are in `build/dev007c-checks/screenshots`.
+
+## DEV-007C-FIX — Notebook navigation and export
+
+Windows 10 22H2 x64 (build 19045), CPython 3.14.11, SQLite 3.50.4 and pip 26.3. Used temporary databases and export folders. The project `.venv` matched the pins in [requirements-windows-x64.txt](requirements-windows-x64.txt), including python-docx 1.2.0, lxml 6.2.1 and typing-extensions 4.15.0. Verified with `.\.venv\Scripts\python.exe -m pip freeze --all` and `.\.venv\Scripts\python.exe -m pip check`. No dependency conflicts.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Cover actions and navigation | Pass | Native Qt checks opened the menu by mouse context event and Shift+F10. Tested all five actions, keyboard activation of the sidebar and back arrow, canceled navigation and draft preservation. The selected collection and scroll position survived return at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
+| Recent order | Pass | Reopening an older notebook moved it to the top of All and its collection. Reinitializing the database and opening a new window retained the order. Canceling a switch or failing to load a notebook left the order intact. |
+| Export safety | Pass | Canceling the chooser or declining replacement preserved the destination. Confirmed replacement exported the saved snapshot. Injected flush and publication failures preserved existing bytes and removed temporary files. All three exports preserved the draft, modified flag and database rows, including recent-use order. |
+| TXT and DOCX | Pass | Verified literal Unicode and HTML-like text, line endings in plain TXT, list markers and image placeholders. Reopened DOCX with python-docx and checked headings, emphasis, list styles, editable Unicode, inline image proportions and long-title handling. |
+| PDF | Pass | Qt PDF recovered all 250 lines in order within page bounds and rendered the embedded image. A native four-page test placed a tall image on its own page with the preceding and following text intact. |
+| Windows packaging | Pass | Built a disposable export check with PyInstaller 6.22.3, `--onedir --console --collect-data docx`. With only Windows directories on PATH, the executable exported TXT, PDF and DOCX, reopened the Word file with its inline image and recovered all 150 numbered lines across four PDF pages. Qt text extraction split some words across lines. Checked the rendered page and compared the extracted text ignoring whitespace. |
+| Regression suite | Pass | All 138 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+| Microsoft Word and clean-machine installation | Not Run | Word may reflow text, change fonts and spacing, continue list numbering and paginate differently from the editor. Verify the layout in Word and repeat the packaged checks on a clean offline Windows machine during release testing. |

@@ -26,11 +26,13 @@ Click a note to edit it. Hover over the note to lift its lower-right corner and 
 
 ## Notebooks
 
-Open a notebook from the Desk or choose **View all notebooks**. The library opens on **All**. Use **New collection** to group notebooks. Choose **Move to Collection** in the library or editor, or press **Shift+F10** on a focused cover. Select **No collection** to remove an assignment. Deleting a collection keeps its notebooks in **All**.
+Open a notebook from the Desk or choose **View all notebooks**. The Desk, **All** and each collection put recently opened notebooks first. Use **New collection** to group notebooks. Deleting a collection keeps its notebooks in **All**.
 
-The Desk puts the last notebook you opened on top of the stack. In the editor, **Sidebar** opens the notebook list. **Library** returns to the previous filter and scroll position. **Cover color** saves a preset or custom color immediately.
+Right-click a cover or press **Shift+F10** on a focused cover to change its color, rename it, move it, export it or delete it. Choose **No collection** to clear its assignment. In the editor, the sidebar icon toggles the notebook list. The back arrow returns to the previous filter and scroll position. Save your edits before exporting.
 
 Use the toolbar for headings, bold, italic, underline and lists. **Image** inserts a local PNG or JPEG. Each image can be up to 10 MiB, 8192 pixels per side and 16 megapixels. **Save** stores the text, formatting and images together in MyDesk’s local database. You can move the original image after insertion.
+
+Choose **Export as** on a cover to export the last saved version. MyDesk asks before replacing a file. **TXT** uses UTF-8 with image placeholders. **PDF** prints formatted pages with images. **Word document (DOCX)** keeps text editable and includes inline images. Word may change line breaks, fonts, spacing, list numbering and page breaks.
 
 ## Focus mode
 
@@ -51,4 +53,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-The 69 automated tests passed on Windows 10 22H2 x64. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 138 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

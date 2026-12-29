@@ -1,5 +1,6 @@
 # Development and packaging environment for CPython 3.14 x64.
 altgraph==0.17.5
+lxml==6.2.1
 packaging==26.4
 pefile==2024.8.26
 PyInstaller==6.22.3
@@ -9,6 +10,8 @@ PySide6_Addons==6.12.1
 PySide6_Essentials==6.12.1
 PySide6_Pdf==6.12.1.140
 PySide6_WebEngine==6.12.1.140
+python-docx==1.2.0
 pywin32-ctypes==0.2.3
 setuptools==84.2.1
 shiboken6==6.12.1
+typing-extensions==4.15.0

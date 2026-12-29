@@ -53,6 +53,26 @@ class PaperDocument(QTextDocument):
         self.images: dict[str, NotebookImage] = {}
         self.originals: dict[str, QImage] = {}
         self.page_width = 0
+        self.page_height = None
+
+    @classmethod
+    def from_page(cls, page: NotebookPage | None, width: int, height: int | None = None) -> "PaperDocument":
+        document = cls()
+        document.page_height = height
+        document.fit_images(width)
+        if page and page.content_format == "html":
+            for key, image in page.images.items():
+                if len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
+                    raise ValueError("Invalid notebook image ID.")
+                checked, decoded = decode_image(image.data)
+                if checked.media_type != image.media_type:
+                    raise ValueError("The saved image format is inconsistent.")
+                document.add_image(key, image, decoded)
+            document.setHtml(page.body)
+            document.referenced_images()
+        else:
+            document.setPlainText(page.body if page else "")
+        return document
 
     def loadResource(self, resource_type, name):
         # Only explicitly registered in-memory images are available to Qt.
@@ -64,6 +84,8 @@ class PaperDocument(QTextDocument):
         self._register(key, decoded)
 
     def _register(self, key: str, image: QImage) -> None:
+        if self.page_height and image.height() > self.page_height:
+            image = image.scaledToHeight(self.page_height, Qt.TransformationMode.SmoothTransformation)
         if image.width() > self.page_width:
             image = image.scaledToWidth(self.page_width, Qt.TransformationMode.SmoothTransformation)
         self.addResource(IMAGE_RESOURCE, QUrl(IMAGE_PREFIX + key), image)
@@ -119,20 +141,7 @@ class PaperEditor(QTextEdit):
         return max(1, self.viewport().width() - 2 * PAPER_MARGIN - 2)
 
     def load_page(self, page: NotebookPage | None) -> None:
-        document = PaperDocument()
-        document.fit_images(self._width())
-        if page and page.content_format == "html":
-            for key, image in page.images.items():
-                if len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
-                    raise ValueError("Invalid notebook image ID.")
-                checked, decoded = decode_image(image.data)
-                if checked.media_type != image.media_type:
-                    raise ValueError("The saved image format is inconsistent.")
-                document.add_image(key, image, decoded)
-            document.setHtml(page.body)
-            document.referenced_images()
-        else:
-            document.setPlainText(page.body if page else "")
+        document = PaperDocument.from_page(page, self._width())
         self.rich = bool(page and page.content_format == "html")
         self.original_text = page.body if page else ""
         self.initial_text = document.toRawText()

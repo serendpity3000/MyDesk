@@ -109,8 +109,8 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 +----------------------------------------------------------------+
 
 +----------------------------------------------------------------+
-| [Library] [Sidebar]  Algorithms   [Move to] [Color] [Rename]   |
-| [Style] [B] [I] [U] [Lists] [Image]                    [Delete] |
+| [←] [Sidebar icon]  Algorithms                                 |
+| [Style] [B] [I] [U] [Lists] [Image]                           |
 |                                                                |
 | White paper editor                                             |
 |                                                                |
@@ -118,9 +118,9 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 +----------------------------------------------------------------+
 ```
 
-The module opens on All, a permanent virtual collection showing every notebook. Selecting a named collection filters the shelf. New notebooks inherit the selected collection, or start without a collection in All. Names are trimmed and must be nonempty. All is reserved. Each notebook can belong to one collection. Move to Collection is available in the library header, each cover’s context menu and the editor. Shift+F10 opens the menu for the focused cover. No collection clears the assignment. A successful move updates the shelf and sidebar without reloading the draft.
+The module opens on All, a permanent virtual collection showing every notebook. Selecting a named collection filters the shelf. New notebooks inherit the selected collection, or start without a collection in All. Names are trimmed and must be nonempty. All is reserved. Each notebook can belong to one collection. Right-click a cover or press Shift+F10 on a focused cover to change its color, rename it, move it, export it or delete it. The library header also offers Move to Collection. No collection clears the assignment. A successful move updates the shelf and sidebar without reloading the draft.
 
-Selecting a cover opens a dedicated editor. Sidebar displays a collapsible list for switching by notebook ID. Library restores the previous filter and scroll position, limited to the available range if the collection has shrunk. Returning to the library uses the same draft check as switching notebooks. Canceling or failing to save leaves the current draft open.
+Selecting a cover opens a dedicated editor. The sidebar icon toggles the notebook list for switching by ID. The back arrow restores the previous filter and scroll position, limited to the available range if the collection has shrunk. Returning to the library uses the same draft check as switching notebooks. Canceling or failing to save leaves the current draft open.
 
 Each cover has its own notebook ID. Click an exposed title on the Desk or focus it and press Space to open that notebook. View all notebooks opens the full shelf, which wraps covers into rows and scrolls vertically. Returning to the Desk reloads the stack. A successful open records the next sequence number after the editor has loaded the page. Canceling navigation or failing to load a notebook leaves the order intact. A new notebook, rename, color change or deletion appears there on return.
 
@@ -195,7 +195,7 @@ Under a SQLite write lock, MyDesk creates one backup in the data folder with a u
 - **v6 to v7** adds `cover_color` to notebooks with a default teal cover. The same step follows the earlier upgrades for v1–v5. Existing notebook IDs, titles and bodies stay intact.
 - **v7 to v8** adds `content_format` with default `plain` and creates `notebook_images`. Older upgrades also finish with this step. Existing text and cover colors stay intact.
 - **v8 to v9** creates `notebook_collections` and adds a nullable notebook foreign key with `ON DELETE SET NULL`. Existing notebooks start in All. Deleting a collection clears its members’ collection IDs and preserves their content, covers and images.
-- **v9 to v10** adds nullable `last_opened_order` to notebooks. Existing rows start with a null sequence. SQLite assigns the next sequence in one update after an open succeeds. The Desk sorts by descending sequence and then descending ID. The library retains its original ordering.
+- **v9 to v10** adds nullable `last_opened_order` to notebooks. Existing rows start with a null sequence. SQLite assigns the next sequence in one update after an open succeeds. The Desk, All and each collection sort by descending sequence and then descending ID. Unopened notebooks follow opened ones, newest ID first.
 
 The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
@@ -220,6 +220,16 @@ The notebook body and images load from one SQLite snapshot. Save updates the bod
 SQLite foreign keys are enabled on each connection. Confirmed deletion removes only the selected notebook and its image rows. The existing database backup includes image data.
 
 [Qt rich-text editor](https://doc.qt.io/qt-6.12/qtextedit.html) · [Supported HTML subset](https://doc.qt.io/QT-6/richtext-html-subset.html) · [Qt document resources](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QTextDocument.html)
+
+### Notebook export
+
+Export as reads the last saved body and images in one SQLite snapshot by notebook ID. It builds a separate document with the same restricted image loader as the editor. Export leaves the editor, unsaved draft and recent-use sequence untouched. MyDesk checks the final filename after adding the chosen extension and asks before replacing an existing file. It renders the output in memory, writes and flushes a temporary file beside the destination, then publishes it in one filesystem operation. On Windows, an unconfirmed rename fails if another file appears at that path. Write and publish failures trigger temporary file cleanup and an error message.
+
+- **TXT** writes UTF-8. Plain notebooks retain literal text and line endings. Rich notebooks use text list markers and `[Image]` placeholders.
+- **PDF** uses Qt's paginated document layout on A4 with 15 mm margins. Images scale proportionally to fit the printable page. The page width determines wrapping.
+- **DOCX** uses python-docx to create editable paragraphs, heading and list styles, bold, italic, underline and inline PNG images. Word controls fonts, spacing, list numbering, wrapping and page breaks. List numbering may continue across separate lists. The exported document title is limited to 255 characters in Word metadata. The stored notebook title remains intact.
+
+The Windows bundle includes python-docx 1.2.0, lxml 6.2.1 and typing-extensions 4.15.0. Use PyInstaller's `--collect-data docx` to include the default Word template and XML resources. [python-docx](https://python-docx.readthedocs.io/en/latest/) · [PyInstaller options](https://pyinstaller.org/en/stable/usage.html)
 
 ## 4. PDF file and database error handling
 
