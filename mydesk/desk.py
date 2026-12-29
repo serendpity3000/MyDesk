@@ -1,13 +1,14 @@
+from datetime import datetime
 from math import cos
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from .memo_board import tear_off
+from .memo_board import board_order, tear_off
 from .sticky import StickyNote
-from .storage import StorageError, list_board_memos, memo_count
+from .storage import Memo, StorageError, list_board_memos
 
 
 def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5) -> None:
@@ -143,29 +144,57 @@ class MemoCorner(QWidget):
         self.empty = QLabel("Your desk is clear")
         self.grid.addWidget(self.empty, 0, 0, 2, 2, Qt.AlignmentFlag.AlignCenter)
 
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setInterval(30_000)
+        self.refresh_timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self.refresh_timer.stop()
+        super().hideEvent(event)
+
     def refresh(self) -> None:
-        for note in self.notes:
-            self.grid.removeWidget(note)
-            note.hide()
-            note.deleteLater()
-        self.notes.clear()
+        now = datetime.now()
         try:
-            memos = list_board_memos(self.database_path, limit=4)
-            total = memo_count(self.database_path) if len(memos) == 4 else len(memos)
+            memos = list_board_memos(self.database_path, intended_on=now.date())
         except StorageError:
+            self._display([])
             self.empty.setText("Could not load memos")
-            self.empty.show()
             self.view_all.setText("Open memo board")
             return
-        self.empty.setText("Your desk is clear")
+
+        selected = board_order(memos, now)[:4]
+        label = f"View all · {len(memos)}" if len(memos) > 4 else "Memo board"
+        if self.view_all.text() != label:
+            self.view_all.setText(label)
+        if self.empty.text() != "Your desk is clear":
+            self.empty.setText("Your desk is clear")
+        self._display(selected)
+
+    def _display(self, memos: list[Memo]) -> None:
+        if memos == [note.memo for note in self.notes]:
+            return
+        previous = {note.memo.id: note for note in self.notes}
+        for note in self.notes:
+            self.grid.removeWidget(note)
+        self.notes.clear()
         self.empty.setVisible(not memos)
-        self.view_all.setText(f"View all · {total}" if total > 4 else "Memo board")
         for index, memo in enumerate(memos):
-            note = StickyNote(memo, compact=True, tear_off=self.tear_off)
-            note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            note.clicked.connect(lambda checked=False, item=memo: self.open_memos(item))
+            note = previous.get(memo.id)
+            if note is None or note.memo != memo:
+                note = StickyNote(memo, compact=True, tear_off=self.tear_off)
+                note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+                note.clicked.connect(lambda checked=False, item=memo: self.open_memos(item))
+            else:
+                del previous[memo.id]
             self.grid.addWidget(note, *divmod(index, 2))
             self.notes.append(note)
+        for note in previous.values():
+            note.hide()
+            note.deleteLater()
 
     def tear_off(self, note: StickyNote) -> None:
         peel = tear_off(self.database_path, note, self)

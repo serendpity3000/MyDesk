@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -162,13 +162,13 @@ class MemoLifecycleTests(unittest.TestCase):
         self.assertEqual(storage.list_removed_memos(self.db), [])
 
     def test_tear_off_and_restore_update_calendar_and_allow_navigation(self) -> None:
-        event = datetime(2026, 12, 29, 14, 30)
+        event = datetime.combine(date.today(), time(14, 30))
         key = storage.create_schedule_memo(self.db, "Room 204", event, color="sage")
         window = self.open_window()
         corner = window.desk.memo_corner
         view = window.memo_view
         window.navigation_buttons.button(1).click()
-        day = QDate(2026, 12, 29)
+        day = QDate(event.year, event.month, event.day)
         view.board.calendar.setSelectedDate(day)
         view.board._pick_date(day)
         self.assertEqual(view.board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)

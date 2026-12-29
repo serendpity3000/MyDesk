@@ -34,7 +34,7 @@ The focus module keeps its session state in memory while the application is open
 
 ## 2. Workspace design and wireframes
 
-The Desk uses an oak surface with three original Qt illustrations for Notebooks, Documents, and Focus. The left column and top row each receive six of ten layout shares, giving the four most recent memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
+The Desk uses an oak surface with three original Qt illustrations for Notebooks, Documents, and Focus. The left column and top row each receive six of ten layout shares, giving up to four of today’s memos a larger two-by-two area in the upper-left. Qt draws the wood grain, paper shadows, and folded corners locally at the current window size.
 
 The workspace uses Segoe UI at 10 points for controls, dark ink on ivory for reading, and teal for primary actions and the active navigation button. A visible border identifies keyboard focus. Muted gray distinguishes disabled controls, and rust identifies destructive actions. The shared stylesheet in `mydesk/theme.py` applies to the workspace. The notebook shelf retains its spine detail. Long titles and list previews use an ellipsis and a tooltip.
 
@@ -59,7 +59,9 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 +----------------------------------------------------------------+
 ```
 
-Tab moves between the Desk buttons. Space opens a focused note or module. Selecting a note opens its editor directly. Selecting the surrounding area opens the board. When more than four memos exist, View all shows the total and opens the complete board. The Desk uses shortened previews when space is limited.
+Tab moves between the Desk buttons. Space opens a focused note or module. Selecting a note opens its editor directly. Selecting the surrounding area opens the board. When more than four memos match today, View all shows today’s count and opens the complete board. The Desk uses shortened previews when space is limited.
+
+The Desk reads active memos for the current local date and applies the board’s ordering before selecting the first four. While visible, it checks every 30 seconds for a date change or a shift in event priority. Returning to the Desk refreshes it immediately. A check that finds the same notes in the same order leaves their widgets in place. Rollover changes the preview only. Past, future and undated notes remain accessible through the board.
 
 ### Memos and Schedule
 

@@ -250,3 +250,16 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Regression suite | Pass | All 101 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** See `build/dev006d-checks/screenshots` for the board, editor and bin. Audible playback, offline system testing and live Chinese IME candidate selection remain open.
+
+## DEV-006E — Date-aware Desk memos
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and a controlled local clock.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Local date rollover | Pass | A native Windows window stayed open across a simulated December 31 to January 1 transition. The unmodified 30-second Qt timer fired after 30,021 ms. The previous day’s note left the Desk and four eligible notes appeared. Every SQLite memo field matched the pre-rollover snapshot, including the removed record. |
+| Priority and stability | Pass | Timed notes took priority over newer untimed notes. Equal distances favored the earlier event. Advancing the clock within the same day reversed the two events. An unchanged check kept widget identities and keyboard focus without removing grid items. The Windows check used a shorter interval for these follow-up ticks. |
+| Board and persistence | Pass | The Desk excluded past, future, undated and removed notes. The full board retained active notes across dates. Returning to the Desk refreshed immediately. Reopening the database and window reproduced the same four IDs in order. The tear-off, restoration and expiration tests passed. |
+| Regression suite | Pass | All 103 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+The visible Desk can take up to one refresh interval to reflect a date or priority change. The rollover check used a simulated clock with a real timer.

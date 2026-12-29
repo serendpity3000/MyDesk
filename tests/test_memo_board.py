@@ -15,7 +15,7 @@ from mydesk.memo_board import MemoDialog
 from mydesk.sticky import StickyEditor, paper_lines
 from mydesk.storage import (
     StorageError, create_schedule_memo, create_text_memo, initialize_storage, list_board_memos,
-    list_posting_dates, list_schedule_memos, update_schedule_memo, update_text_memo,
+    delete_text_memo, list_posting_dates, list_schedule_memos, update_schedule_memo, update_text_memo,
 )
 from mydesk.window import MainWindow
 
@@ -153,6 +153,75 @@ class MemoBoardTests(unittest.TestCase):
         QTest.qWait(70)
         self.assertEqual(editor.body(), body + "!")
         self.assertTrue(editor.document().isModified())
+
+    def test_desk_rollover_keeps_saved_records_and_board_access(self) -> None:
+        now = datetime(2026, 12, 31, 23, 59, 59)
+        tomorrow = now + timedelta(seconds=1)
+        past = create_text_memo(self.db, "Past", intended_on=now.date() - timedelta(days=1))
+        today = create_schedule_memo(self.db, "Tonight", now, color="sage")
+        future = create_text_memo(self.db, "Tomorrow", intended_on=tomorrow.date(), color="sky")
+        removed = create_text_memo(self.db, "Removed", intended_on=tomorrow.date())
+        delete_text_memo(self.db, removed)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            undated = db.execute("INSERT INTO memos (body) VALUES ('Undated')").lastrowid
+            before = db.execute("SELECT * FROM memos ORDER BY id").fetchall()
+
+        with patch("mydesk.desk.datetime") as clock:
+            clock.now.return_value = now
+            window = self.open_window()
+            corner = window.desk.memo_corner
+            self.assertTrue(corner.refresh_timer.isActive())
+            self.assertEqual(corner.refresh_timer.interval(), 30_000)
+            self.assertEqual([note.memo.id for note in corner.notes], [today])
+            clock.now.return_value = tomorrow
+            corner.refresh_timer.timeout.emit()
+            self.assertEqual([note.memo.id for note in corner.notes], [future])
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT * FROM memos ORDER BY id").fetchall(), before)
+            corner.view_all.click()
+            self.assertFalse(corner.refresh_timer.isActive())
+            board = window.memo_view.board
+            self.assertEqual({note.memo.id for note in board.notes}, {past, today, future, undated})
+            board.calendar.clicked.emit(QDate(2026, 12, 30))
+            self.assertEqual([note.memo.id for note in board.notes], [past])
+            clock.now.return_value = tomorrow + timedelta(days=1)
+            window.navigation_buttons.button(0).click()
+            self.assertTrue(corner.refresh_timer.isActive())
+            self.assertEqual(corner.notes, [])
+            self.assertTrue(corner.empty.isVisible())
+            clock.now.return_value = tomorrow
+            reopened = self.open_window()
+            self.assertEqual([note.memo.id for note in reopened.desk.memo_corner.notes], [future])
+
+    def test_desk_orders_before_limiting_and_skips_unchanged_updates(self) -> None:
+        now = datetime(2026, 12, 29, 12)
+        earlier = create_schedule_memo(self.db, "Earlier", now - timedelta(minutes=10))
+        later = create_schedule_memo(self.db, "Later", now + timedelta(minutes=10))
+        untimed = [create_text_memo(self.db, str(i), intended_on=now.date()) for i in range(5)]
+        create_text_memo(self.db, "Future", intended_on=now.date() + timedelta(days=1))
+        with patch("mydesk.desk.datetime") as clock:
+            clock.now.return_value = now
+            window = self.open_window()
+            corner = window.desk.memo_corner
+            self.assertEqual([n.memo.id for n in corner.notes], [earlier, later, untimed[-1], untimed[-2]])
+            self.assertIn("7", corner.view_all.text())
+            original = corner.notes.copy()
+            original[0].setFocus()
+            with patch.object(corner.grid, "removeWidget", wraps=corner.grid.removeWidget) as remove:
+                clock.now.return_value = now - timedelta(minutes=1)
+                corner.refresh_timer.timeout.emit()
+                remove.assert_not_called()
+            self.assertEqual(corner.notes, original)
+            self.assertTrue(original[0].hasFocus())
+            clock.now.return_value = now + timedelta(minutes=1)
+            corner.refresh_timer.timeout.emit()
+            self.assertEqual(corner.notes, [original[1], original[0], original[2], original[3]])
+            self.assertEqual([corner.grid.getItemPosition(corner.grid.indexOf(n))[:2] for n in corner.notes],
+                             [(0, 0), (0, 1), (1, 0), (1, 1)])
+            update_text_memo(self.db, untimed[-1], "Edited")
+            corner.refresh_timer.timeout.emit()
+            self.assertEqual(corner.notes[2].memo.body, "Edited")
+            self.assertIs(corner.notes[3], original[3])
 
     def test_desk_limit_grid_and_history_creation(self) -> None:
         for number in range(6):
