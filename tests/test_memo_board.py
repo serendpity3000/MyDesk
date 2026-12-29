@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QDate, QMimeData, QTimer, Qt
+from PySide6.QtCore import QDate, QMimeData, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QInputMethodEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from mydesk.memo_board import MemoDialog
 from mydesk.sticky import StickyEditor, paper_lines
 from mydesk.storage import (
-    create_schedule_memo, create_text_memo, initialize_storage, list_board_memos,
+    StorageError, create_schedule_memo, create_text_memo, initialize_storage, list_board_memos,
     list_posting_dates, list_schedule_memos, update_schedule_memo, update_text_memo,
 )
 from mydesk.window import MainWindow
@@ -173,14 +173,11 @@ class MemoBoardTests(unittest.TestCase):
         board.calendar.clicked.emit(QDate(2025, 1, 1))
         self.assertEqual(board.notes, [])
 
-        def create():
-            dialog = self.app.activeModalWidget()
-            dialog.colors.buttons()[1].click()
-            dialog.editor.setPlainText("New memo")
-            dialog.submit.click()
-
-        QTimer.singleShot(0, create)
         board.create_button.click()
+        dialog = window.memo_view.overlay
+        dialog.colors.buttons()[1].click()
+        dialog.editor.setPlainText("New memo")
+        dialog.submit.click()
         self.app.processEvents()
         self.assertEqual(board.intended_on, date.today())
         self.assertTrue(board.filter_buttons["Today"].isChecked())
@@ -198,27 +195,24 @@ class MemoBoardTests(unittest.TestCase):
         window = self.open_window()
         observed = []
 
-        def edit():
-            dialog = self.app.activeModalWidget()
-            dialog.editor.setPlainText("Revised")
+        window.desk.memo_corner.notes[0].click()
+        dialog = window.memo_view.overlay
+        dialog.editor.setPlainText("Revised")
+        with (
+            patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel),
+        ):
             dialog.reject()
             observed.append(dialog.editor.body())
             dialog._delete()
             observed.append(dialog.editor.body())
             dialog.submit.click()
-
-        with (
-            patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel),
-            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel),
-        ):
-            QTimer.singleShot(0, edit)
-            window.desk.memo_corner.notes[0].click()
         self.assertEqual(observed, ["Revised", "Revised"])
         self.assertEqual(list_board_memos(self.db)[0].body, "Revised")
         board = window.memo_view.board
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            QTimer.singleShot(0, lambda: self.app.activeModalWidget()._delete())
             board.notes[0].click()
+            window.memo_view.overlay._delete()
         self.assertEqual(board.notes, [])
         self.assertEqual(list_board_memos(self.db), [])
 
@@ -226,36 +220,91 @@ class MemoBoardTests(unittest.TestCase):
         window = self.open_window()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
-        dialog = MemoDialog(view.board, self.db)
-        self.addCleanup(dialog.hide)
-        dialog.open()
+        view.board.create_button.click()
+        dialog = view.overlay
         dialog.tomorrow_button.click()
         with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel) as prompt:
-            window.navigation_buttons.button(0).click()
+            window._show_page(0)
         prompt.assert_called_once()
         self.assertIs(window.pages.currentWidget(), view)
         self.assertTrue(dialog.isVisible())
         self.assertEqual(dialog.date_input.text(), (date.today() + timedelta(days=1)).isoformat())
+
+    def test_overlay_blocks_workspace_input_and_preserves_draft_on_resize_and_failure(self) -> None:
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        board.create_button.click()
+        dialog = view.overlay
+        self.assertFalse(dialog.isWindow())
+        self.assertIs(dialog.window(), window)
+        self.assertFalse(window.centralWidget().isEnabled())
+        dialog.editor.setPlainText("A draft with a date")
+        dialog.tomorrow_button.click()
+        dialog.schedule.setChecked(True)
+        dialog.time_input.setText("11:30")
+        draft = (dialog.editor.body(), dialog.date_input.text(), dialog.time_input.text())
+        for width, height in ((680, 450), (1200, 760), (900, 580)):
+            window.resize(width, height)
+            self.app.processEvents()
+            self.assertEqual(dialog.geometry(), window.centralWidget().geometry())
+            self.assertEqual(dialog.scroll.horizontalScrollBar().maximum(), 0)
+            self.assertEqual((dialog.editor.body(), dialog.date_input.text(), dialog.time_input.text()), draft)
+        nav = window.navigation_buttons.button(0)
+        QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, pos=nav.mapTo(window, nav.rect().center()))
+        self.assertIs(window.pages.currentWidget(), view)
+        self.assertIs(view.overlay, dialog)
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Cancel) as warning:
+            QTest.keyClick(dialog.editor, Qt.Key.Key_Escape)
+            warning.assert_called_once()
+            with patch("mydesk.memo_board.create_schedule_memo", side_effect=StorageError("Write failed")):
+                dialog.submit.click()
+            self.assertEqual(warning.call_count, 2)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual((dialog.editor.body(), dialog.date_input.text(), dialog.time_input.text()), draft)
+        self.assertEqual(list_board_memos(self.db), [])
+        dialog.submit.click()
+        self.assertIsNone(view.overlay)
+        self.assertTrue(window.centralWidget().isEnabled())
+        self.assertEqual(board.notes[0].memo.body, draft[0])
+
+    def test_keyboard_navigation_stays_inside_overlay_and_returns_to_opener(self) -> None:
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        create = view.board.create_button
+        create.setFocus()
+        QTest.keyClick(create, Qt.Key.Key_Space)
+        dialog = view.overlay
+        self.assertTrue(dialog.editor.hasFocus())
+        QTest.keyClick(dialog.editor, Qt.Key.Key_Tab)
+        self.assertTrue(dialog.date_input.hasFocus())
+        for _ in range(14):
+            QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab)
+            self.assertTrue(dialog.isAncestorOf(self.app.focusWidget()))
+        QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Escape)
+        self.assertIsNone(view.overlay)
+        self.assertTrue(create.hasFocus())
 
     def test_tomorrow_custom_and_undated_filters_and_posting_dates(self) -> None:
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("INSERT INTO memos (body) VALUES ('Undated')")
         historical = date(2020, 2, 29)
         create_text_memo(self.db, "Past", intended_on=historical)
-        board = self.open_window().memo_view.board
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        board = window.memo_view.board
         board.filter_buttons["Undated"].click()
         self.assertEqual([note.memo.body for note in board.notes], ["Undated"])
         board.calendar.clicked.emit(QDate(2020, 2, 29))
         self.assertEqual([note.memo.body for note in board.notes], ["Past"])
 
-        def create():
-            dialog = self.app.activeModalWidget()
-            dialog.editor.setPlainText("Tomorrow")
-            dialog.tomorrow_button.click()
-            dialog.submit.click()
-
-        QTimer.singleShot(0, create)
         board.create_button.click()
+        dialog = window.memo_view.overlay
+        dialog.editor.setPlainText("Tomorrow")
+        dialog.tomorrow_button.click()
+        dialog.submit.click()
         tomorrow = date.today() + timedelta(days=1)
         self.assertTrue(board.filter_buttons["Tomorrow"].isChecked())
         self.assertEqual(board.intended_on, tomorrow)

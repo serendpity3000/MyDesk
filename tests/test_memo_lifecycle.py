@@ -116,6 +116,36 @@ class MemoLifecycleTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM memos").fetchone(), (0,))
 
+    def test_bin_preserves_filter_calendar_scroll_and_focus(self) -> None:
+        for number in range(18):
+            storage.create_text_memo(self.db, f"Memo {number}")
+        key = storage.create_text_memo(self.db, "Removed")
+        storage.delete_text_memo(self.db, key)
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        board.filter_buttons["Today"].click()
+        QTest.qWait(80)
+        bar = board.scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(100)
+        previous = (board.intended_on, board.calendar.selectedDate(), bar.value())
+        view.bin_button.setFocus()
+        QTest.keyClick(view.bin_button, Qt.Key.Key_Space)
+        self.assertIs(view.overlay, view.bin)
+        self.assertTrue(view.bin.close_button.hasFocus())
+        QTest.keyClick(view.bin.close_button, Qt.Key.Key_Escape)
+        self.assertIsNone(view.overlay)
+        self.assertTrue(view.bin_button.hasFocus())
+        self.assertEqual((board.intended_on, board.calendar.selectedDate(), bar.value()), previous)
+        view.bin_button.click()
+        view.bin._restore(view.bin.entries[0])
+        view.bin.close_button.click()
+        self.app.processEvents()
+        self.assertEqual((board.intended_on, board.calendar.selectedDate(), bar.value()), previous)
+        self.assertEqual(board.notes[0].memo.id, key)
+
     def test_failed_removal_never_animates(self) -> None:
         key = storage.create_text_memo(self.db, "Original")
         window = self.open_window()
@@ -163,7 +193,7 @@ class MemoLifecycleTests(unittest.TestCase):
         self.assertEqual(len(view.board.notes), 1)
         view.board.calendar.setSelectedDate(day)
         self.assertEqual(view.board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
-        view.board_button.click()
+        view.bin.close_button.click()
         self.assertEqual(view.board.notes[0].memo.color, "sage")
         self.assertEqual(view.board.notes[0].memo.scheduled_at, event)
         view.board.notes[0].tear_button.click()

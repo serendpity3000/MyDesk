@@ -5,12 +5,13 @@ from pathlib import Path
 from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
-    QButtonGroup, QCalendarWidget, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+    QButtonGroup, QCalendarWidget, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea,
     QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 from .sticky import LINE_WIDTH, MAX_LINES, PAPER, PaperPeel, StickyEditor, StickyNote
+from .theme import WORKSPACE_STYLE
 from .storage import (
     Memo, StorageError, create_schedule_memo, create_text_memo, delete_schedule_memo,
     delete_text_memo, edit_board_memo, list_board_memos, list_intended_dates, list_removed_memos,
@@ -106,12 +107,19 @@ class MemoDialog(QDialog):
         self.memo = memo
         self.saved_id = None
         self.saved_day = None
-        self.setWindowTitle("Edit Memo" if memo else "Create Memo")
+        self.setAccessibleName("Edit Memo" if memo else "Create Memo")
+        self.setObjectName("memoOverlay")
         self.setStyleSheet("""
-            QDialog { background: #f6f2e9; color: #233b39; }
-            QPushButton { background: #fffdf8; color: #233b39; border: 2px solid #b6bdb4;
-                          border-radius: 5px; padding: 6px 14px; }
-            QPushButton:focus { border-color: #994818; }
+            #memoOverlay { background: rgba(16, 27, 27, 183); }
+            #editorScroll, #paperLayout { background: transparent; border: none; }
+            QLabel, QCheckBox { color: #fffdf6; }
+            QPushButton, QToolButton, QLineEdit {
+                background: #fffdf6; color: #233b39; border: 2px solid transparent;
+                border-radius: 6px; padding: 5px 9px;
+            }
+            QPushButton:hover, QToolButton:hover { background: #e2efe9; }
+            QPushButton:focus, QToolButton:focus, QLineEdit:focus { border-color: #be712d; }
+            QCheckBox:focus { color: #ffda8d; }
         """)
         self.setFont(QFont("Segoe UI", 10))
         self.colors = QButtonGroup(self)
@@ -131,8 +139,14 @@ class MemoDialog(QDialog):
 
         self.editor = StickyEditor()
         self.editor.load_body(memo.body if memo else "")
-        self.editor.setMinimumSize(400, 250 if self.editor.legacy else 236)
+        self.editor.setMinimumSize(400, 250 if self.editor.legacy else 228)
         self.editor.setAccessibleName("Memo text")
+        self.editor.setTabChangesFocus(True)
+        shadow = QGraphicsDropShadowEffect(self.editor)
+        shadow.setBlurRadius(28)
+        shadow.setOffset(2, 7)
+        shadow.setColor(QColor(12, 20, 19, 120))
+        self.editor.setGraphicsEffect(shadow)
         event = memo.scheduled_at if memo else None
         day = memo.intended_date if memo else date.today()
         self.original_day = day.isoformat() if day else ""
@@ -167,32 +181,52 @@ class MemoDialog(QDialog):
 
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.status.setMinimumHeight(36)
+        self.status.setMinimumHeight(20)
         self.submit = QPushButton("Save" if memo else "Create")
-        self.submit.setStyleSheet(
-            "QPushButton {background: #21665f; color: white; padding: 8px 18px; border-radius: 5px;}"
-            "QPushButton:disabled {background: #e1e3da; color: #616960;}"
-            "QPushButton:focus {border: 2px solid #b46220;}"
-        )
+        self.submit.setStyleSheet("""
+            QPushButton { background: #d7efdd; color: #173b34; padding: 6px 18px; }
+            QPushButton:hover { background: #b5e4cf; }
+            QPushButton:disabled { background: #d1d3ce; color: #555f5c; }
+            QPushButton:focus { border-color: #be712d; }
+        """)
         self.submit.clicked.connect(self._save)
-        cancel = QPushButton("Cancel")
-        cancel.clicked.connect(self.reject)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.setStyleSheet("""
+            QPushButton { background: transparent; color: white; }
+            QPushButton:hover { background: #384b48; }
+            QPushButton:focus { border-color: #ffda8d; }
+        """)
+        self.cancel.clicked.connect(self.reject)
         actions = QHBoxLayout()
         if memo:
             delete = QPushButton("Delete")
             delete.clicked.connect(self._delete)
             actions.addWidget(delete)
         actions.addStretch()
-        actions.addWidget(cancel)
+        actions.addWidget(self.cancel)
         actions.addWidget(self.submit)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
+        paper = QWidget()
+        paper.setObjectName("paperLayout")
+        paper.setMaximumSize(526, 530)
+        layout = QVBoxLayout(paper)
+        layout.setContentsMargins(22, 14, 22, 14)
+        layout.setSpacing(8)
         layout.addLayout(swatches)
         layout.addWidget(self.editor)
         layout.addWidget(self.status)
         layout.addLayout(dates)
         layout.addLayout(time_row)
         layout.addLayout(actions)
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("editorScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.scroll.setWidget(paper)
+        self.scroll.viewport().setAutoFillBackground(False)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        overlay = QVBoxLayout(self)
+        overlay.setContentsMargins(0, 0, 0, 0)
+        overlay.addWidget(self.scroll)
         self.colors.buttonToggled.connect(self._change_paper)
         self.editor.layout_changed.connect(self._validate)
         self._change_paper()
@@ -230,7 +264,7 @@ class MemoDialog(QDialog):
         lines = self.editor.line_count
         valid = bool(body.strip()) and (self.legacy or lines <= MAX_LINES)
         self.submit.setEnabled(valid)
-        self.status.setStyleSheet("color: #914126;" if lines > MAX_LINES and not self.legacy else "color: #425e58;")
+        self.status.setStyleSheet("color: #ffda8d;" if lines > MAX_LINES and not self.legacy else "color: #fffdf6;")
         if self.legacy:
             self.status.setText("Existing long memo · Full text preserved")
         elif lines > MAX_LINES:
@@ -292,9 +326,10 @@ class MemoDialog(QDialog):
 
 
 class MemoBoard(QWidget):
-    def __init__(self, database_path: Path) -> None:
+    def __init__(self, database_path: Path, show_overlay, bin_button: QToolButton) -> None:
         super().__init__()
         self.database_path = database_path
+        self.show_overlay = show_overlay
         self.intended_on = None
         self.undated = False
         self.notes = []
@@ -316,6 +351,7 @@ class MemoBoard(QWidget):
             if label == "All":
                 button.setChecked(True)
         filters.addStretch()
+        filters.addWidget(bin_button)
         self.grid = QGridLayout()
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.grid.setSpacing(8)
@@ -363,7 +399,9 @@ class MemoBoard(QWidget):
         self.date_button.setText("Calendar")
         self.refresh()
 
-    def refresh(self) -> None:
+    def refresh(self, *, preserve_scroll: bool = False) -> None:
+        bar = self.scroll.verticalScrollBar()
+        position = bar.value() if preserve_scroll else 0
         try:
             memos = list_board_memos(self.database_path, intended_on=self.intended_on, undated=self.undated)
         except StorageError as error:
@@ -384,7 +422,7 @@ class MemoBoard(QWidget):
         self.scroll.setVisible(bool(memos))
         self._arrange()
         self.grid.activate()
-        self.scroll.verticalScrollBar().setValue(0)
+        bar.setValue(position)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -407,29 +445,33 @@ class MemoBoard(QWidget):
 
     def open_memo(self, memo: Memo | None = None) -> None:
         dialog = MemoDialog(self, self.database_path, memo)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            day = dialog.saved_day
-            if dialog.saved_id is None:
-                self.notice.setText("Restore from the rubbish bin within 14 days.")
-                self.refresh()
-            elif day and (memo is None or self.undated or (self.intended_on and day != self.intended_on)):
-                if day == date.today():
-                    self.filter_buttons["Today"].click()
-                elif day == date.today() + timedelta(days=1):
-                    self.filter_buttons["Tomorrow"].click()
-                else:
-                    self._pick_date(QDate(day.year, day.month, day.day))
+        self.show_overlay(dialog, dialog.editor, self.sender() or self.create_button)
+        dialog.finished.connect(lambda result: self._saved(dialog) if result == QDialog.DialogCode.Accepted else None)
+        dialog.finished.connect(dialog.deleteLater)
+
+    def _saved(self, dialog: MemoDialog) -> None:
+        memo = dialog.memo
+        day = dialog.saved_day
+        if dialog.saved_id is None:
+            self.notice.setText("Restore from the rubbish bin within 14 days.")
+            self.refresh()
+        elif day and (memo is None or self.undated or (self.intended_on and day != self.intended_on)):
+            if day == date.today():
+                self.filter_buttons["Today"].click()
+            elif day == date.today() + timedelta(days=1):
+                self.filter_buttons["Tomorrow"].click()
             else:
-                self.refresh()
-            for note in self.notes:
-                if note.memo.id == dialog.saved_id:
-                    note.setFocus()
-                    self.scroll.ensureWidgetVisible(note)
-                    break
-        dialog.deleteLater()
+                self._pick_date(QDate(day.year, day.month, day.day))
+        else:
+            self.refresh()
+        for note in self.notes:
+            if note.memo.id == dialog.saved_id:
+                note.setFocus()
+                self.scroll.ensureWidgetVisible(note)
+                break
 
 
-class RubbishBin(QWidget):
+class RubbishBin(QDialog):
     restored = Signal()
 
     def __init__(self, database_path: Path) -> None:
@@ -440,8 +482,29 @@ class RubbishBin(QWidget):
         self.scroll.setWidgetResizable(True)
         self.empty = QLabel("The rubbish bin is empty.")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Restore a memo within 14 days of removal. Expired memos are permanently deleted."))
+        self.setAccessibleName("Rubbish bin")
+        self.setObjectName("binOverlay")
+        self.setStyleSheet(WORKSPACE_STYLE + "#binOverlay { background: rgba(19, 34, 33, 108); }")
+        panel = QWidget()
+        panel.setObjectName("workspace")
+        panel.setFixedWidth(422)
+        overlay = QHBoxLayout(self)
+        overlay.setContentsMargins(0, 0, 0, 0)
+        overlay.addStretch()
+        overlay.addWidget(panel)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(16, 16, 16, 16)
+        header = QHBoxLayout()
+        title = QLabel("Rubbish bin")
+        title.setProperty("role", "heading")
+        header.addWidget(title, stretch=1)
+        self.close_button = QPushButton("Close")
+        self.close_button.clicked.connect(self.reject)
+        header.addWidget(self.close_button)
+        layout.addLayout(header)
+        hint = QLabel("Restore a memo within 14 days of removal. Expired memos are permanently deleted.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         layout.addWidget(self.empty, stretch=1)
         layout.addWidget(self.scroll, stretch=1)
         self.entries = []
@@ -462,11 +525,13 @@ class RubbishBin(QWidget):
             note.setEnabled(False)
             row.addWidget(note)
             expires = entry.expires_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-            row.addWidget(QLabel(f"Expires {expires}"), stretch=1)
+            details = QVBoxLayout()
+            details.addWidget(QLabel(f"Expires\n{expires}"))
             restore = QPushButton("Restore")
             restore.setProperty("role", "primary")
             restore.clicked.connect(lambda checked=False, item=entry: self._restore(item))
-            row.addWidget(restore)
+            details.addWidget(restore)
+            row.addLayout(details, stretch=1)
             rows.addLayout(row)
         self.scroll.setWidget(paper)
         self.scroll.setVisible(bool(self.entries))

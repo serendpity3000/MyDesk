@@ -50,7 +50,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos)
         self.pages.addWidget(self.desk)
-        self.memo_view = MemoView(database_path)
+        self.memo_view = MemoView(database_path, central)
         self.desk.memo_corner.removed.connect(self.memo_view.refresh)
         self.pages.addWidget(self.memo_view)
         self.notebook_view = NotebookView(database_path)
@@ -97,7 +97,6 @@ class MainWindow(QMainWindow):
 
     def _open_memos(self, memo: Memo | None) -> None:
         self._show_page(1)
-        self.memo_view.show_board()
         self.memo_view.board.filter_buttons["All"].click()
         if memo is not None:
             for note in self.memo_view.board.notes:

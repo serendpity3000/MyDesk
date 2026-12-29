@@ -284,16 +284,18 @@ class ScheduleCalendarTests(unittest.TestCase):
     def test_closing_with_focused_time_edit_prompts_and_preserves_draft(self) -> None:
         original = datetime(2026, 12, 31, 9, 30)
         create_schedule_memo(self.database_path, "Study", original)
+        self.view.hide()
         window = MainWindow(self.database_path)
         self.addCleanup(window.deleteLater)
         window.show()
+        self.app.processEvents()
         window.navigation_buttons.button(1).click()
         view = window.memo_view
         view.board._pick_date(self.old_day)
-        dialog = MemoDialog(view.board, self.database_path, view.board.notes[0].memo)
-        self.addCleanup(dialog.hide)
-        dialog.open()
-        self.app.processEvents()
+        view.board.notes[0].click()
+        dialog = view.overlay
+        window.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(window, 1000))
         dialog.time_input.setFocus()
         dialog.time_input.selectAll()
         QTest.keyClicks(dialog.time_input, "11:30")

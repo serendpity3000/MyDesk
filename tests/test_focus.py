@@ -9,7 +9,6 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from mydesk.focus_timer import FocusTimer, Phase, TimerState
-from mydesk.memo_board import MemoDialog
 from mydesk.storage import initialize_storage
 from mydesk.window import MainWindow
 
@@ -71,9 +70,8 @@ class FocusWindowTests(unittest.TestCase):
         self.view.primary_button.click()
         self.window.navigation_buttons.button(1).click()
         board = self.window.memo_view.board
-        dialog = MemoDialog(board, board.database_path)
-        self.addCleanup(dialog.hide)
-        dialog.open()
+        board.create_button.click()
+        dialog = self.window.memo_view.overlay
         editor = dialog.editor
         editor.insertPlainText("Unfinished memo")
         self.now = 65_000_000_000
@@ -83,6 +81,9 @@ class FocusWindowTests(unittest.TestCase):
         self.assertEqual(self.window.start_next_button.text(), "Start break")
         self.assertEqual(editor.body(), "Unfinished memo")
         self.assertEqual(self.window.pages.currentWidget(), self.window.memo_view)
+        self.assertFalse(self.window.start_next_button.isEnabled())
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
+            dialog.cancel.click()
         self.window.start_next_button.click()
         self.assertEqual(self.timer.phase, Phase.BREAK)
         self.assertFalse(self.window.focus_notice.isVisible())
@@ -95,9 +96,7 @@ class FocusWindowTests(unittest.TestCase):
         self.assertFalse(self.window.focus_notice.isVisible())
         self.assertEqual(notices.count(), 2)
         self.assertEqual(self.view.primary_button.text(), "Start study")
-        self.assertEqual(editor.body(), "Unfinished memo")
-        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Discard):
-            self.window.navigation_buttons.button(4).click()
+        self.window.navigation_buttons.button(4).click()
         self.view.primary_button.click()
         self.assertEqual(self.timer.phase, Phase.STUDY)
         self.assertEqual(self.timer.state, TimerState.RUNNING)
@@ -168,6 +167,13 @@ class FocusWindowTests(unittest.TestCase):
             with patch.object(player, "stop") as stop:
                 for index in (1, 2, 3, 0, 4):
                     self.window.navigation_buttons.button(index).click()
+                self.window.navigation_buttons.button(1).click()
+                memos = self.window.memo_view
+                memos.board.create_button.click()
+                memos.overlay.cancel.click()
+                memos.bin_button.click()
+                memos.bin.close_button.click()
+                self.window.navigation_buttons.button(4).click()
                 stop.assert_not_called()
                 pause.assert_not_called()
             self.audio.play_button.click()

@@ -66,8 +66,7 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 ```text
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
-| [Memo board] [Rubbish bin]                                    |
-| [Calendar] [All] [Today] [Tomorrow] [Undated]                  |
+| [Calendar] [All] [Today] [Tomorrow] [Undated]       [Bin icon] |
 |                                                                |
 |   Review notes     Lab meeting       Read chapter 4            |
 |                    30 Dec 14:30                                |
@@ -76,9 +75,13 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 +----------------------------------------------------------------+
 ```
 
-The board displays a scrollable grid of sticky notes, newest ID first. Each note shows its intended date. Events also show a clock and time. The board and editor share the same calendar, which marks dates with active memos in bold. All includes undated notes. Today, Tomorrow and a selected calendar day filter by intended date. Undated shows notes with no known date.
+The memo module opens directly on the board. All includes undated notes. Today, Tomorrow and a selected calendar day filter by intended date. Undated shows notes with no known date. The board and editor mark dates with active memos in bold.
 
-Create Memo opens a dialog with four paper colors, the text editor, a date selector and an optional Event time checkbox. New notes default to Today even when browsing another day. After creation, the board selects the intended day and focuses the new note. Editing a note that moves outside the current filter follows it to its new day. Clicking the note body opens its editor. Failed validation or storage operations leave the draft open. Closing a modified draft prompts for confirmation.
+The board displays a scrollable grid of sticky notes, newest ID first. Scheduled notes show a clock and event time.
+
+Create Memo and editing use a floating sticky note inside the main window. The workspace stays visible behind a dim layer and temporarily ignores input. The editor keeps its draft during resizing. Color choices sit above the text, with the date, optional event time and actions below. Escape, Cancel and window close use the same discard check. Validation or storage errors keep the editor open. The focus timer and audio continue while the overlay is active.
+
+New notes default to Today. Saving a new note selects its intended day and focuses the note.
 
 The editor uses Qt grapheme and line boundaries to measure text against the available width. Whole words move to the next line when needed. An English word wider than a full line can split at a grapheme boundary with a painted hyphen. Chinese text wraps at natural boundaries. The provisional limit is 40 visible characters per line and seven lines for new memos. Explicit blank lines count. Visible hyphens and soft wraps stay out of stored text. Overflow remains editable. Existing long memos retain their full editor. Previews may show an ellipsis when space is limited.
 
@@ -86,7 +89,7 @@ The editor uses Qt grapheme and line boundaries to measure text against the avai
 
 After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal fold moves from the lower-right corner to the upper-left over 260 ms. The surface ignores repeated removal requests during the animation. A failed write leaves the note visible and starts no animation.
 
-**Rubbish bin.** Removed notes disappear from the Desk, board, date filters and calendar markers. The bin shows the local expiry date and time. Restore returns the same row with its original content, color, intended date, posting date and event time.
+**Rubbish bin.** The upper-right bin icon opens a side panel. Close or Escape returns to the same board filter and scroll position. Removed notes disappear from the Desk, board, date filters and calendar markers. The bin shows the local expiry date and time. Restore returns the same row with its original content, color, intended date, posting date and event time.
 
 ### Notebooks
 

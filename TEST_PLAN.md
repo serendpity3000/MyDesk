@@ -235,3 +235,15 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 | Full regression suite | Pass | All 93 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** The unified board, creation dialog and lifted corner are in `build/dev006c-checks/screenshots`. The live Chinese IME candidate selection check remains open. Existing manual audio and offline checks remain listed under DEV-005.
+
+## DEV-006D and DEV-006D-FIX — Memo overlays and board ordering
+
+**Environment** Windows x64, CPython 3.14.11 and PySide6 6.12.1. Used disposable databases, native Qt windows and simulated input. The WAV fixture was played at zero volume.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Editor and bin | Pass | At 100% and 150% Windows scaling, checked 680 × 450, 900 × 580 and 1100 × 660 windows. The editor stayed within the workspace. Clicking behind it left the active module unchanged. Tab, canceled Escape, failed saves and resizing preserved drafts. Closing the bin preserved the filter and scroll position. Removal, restoration and expiry passed. |
+| Focus and audio | Pass | The countdown advanced while the overlays were open. Qt Multimedia reported PlayingState and advancing playback position for the local test WAV. The completion notification appeared once and the draft survived. |
+| Regression suite | Pass | All 96 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+
+**Review captures** See `build/dev006d-checks/screenshots` for the board, editor and bin. Audible playback, offline system testing and live Chinese IME candidate selection remain open.

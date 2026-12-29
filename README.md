@@ -20,7 +20,7 @@ On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a 
 
 Open **Create Memo** to write a note for today, tomorrow or a day you select in **Calendar**. Check **Event time** to add a time. Moving an event to another day keeps its time. Clear the checkbox to keep just the date. The board highlights days with active notes in bold. Use **Undated** for older notes with no known date.
 
-Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. You can restore the note from **Rubbish bin** for 14 days.
+Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. Use the upper-right **Rubbish bin** icon to restore a note within 14 days. Close the panel with **Escape** or **Close**.
 
 ## Focus mode
 
