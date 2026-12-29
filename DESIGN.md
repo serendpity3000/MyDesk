@@ -77,11 +77,11 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 
 The memo module opens directly on the board. All includes undated notes. Today, Tomorrow and a selected calendar day filter by intended date. Undated shows notes with no known date. The board and editor mark dates with active memos in bold.
 
-The board displays a scrollable grid of sticky notes, newest ID first. Scheduled notes show a clock and event time.
+On each refresh, SQLite supplies all active records matching the filter. The board shows each ID once in a scrollable grid. Timed notes appear first with a clock and time, ordered by absolute distance from the current local time. Overdue events stay visible. Equal distances favor the earlier event, then the higher ID. Untimed notes follow in descending ID order. Editing preserves their creation order. Only the Desk preview limits the display to four notes.
 
 Create Memo and editing use a floating sticky note inside the main window. The workspace stays visible behind a dim layer and temporarily ignores input. The editor keeps its draft during resizing. Color choices sit above the text, with the date, optional event time and actions below. Escape, Cancel and window close use the same discard check. Validation or storage errors keep the editor open. The focus timer and audio continue while the overlay is active.
 
-New notes default to Today. Saving a new note selects its intended day and focuses the note.
+New notes default to Today. Saving keeps the selected filter and reveals the saved note when it matches. For a note outside the filter, View Memo selects its date and focuses its ID on request. The board reuses unchanged widgets by ID. After Qt lays out an insertion, displaced notes move to their new positions over 180 ms. A new operation, resize or navigation finishes the motion before the next layout.
 
 The editor uses Qt grapheme and line boundaries to measure text against the available width. Whole words move to the next line when needed. An English word wider than a full line can split at a grapheme boundary with a painted hyphen. Chinese text wraps at natural boundaries. The provisional limit is 40 visible characters per line and seven lines for new memos. Explicit blank lines count. Visible hyphens and soft wraps stay out of stored text. Overflow remains editable. Existing long memos retain their full editor. Previews may show an ellipsis when space is limited.
 

@@ -18,7 +18,7 @@ On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a 
 
 ## Memos and Schedule
 
-Open **Create Memo** to write a note for today, tomorrow or a day you select in **Calendar**. Check **Event time** to add a time. Moving an event to another day keeps its time. Clear the checkbox to keep just the date. The board highlights days with active notes in bold. Use **Undated** for older notes with no known date.
+Open **Create Memo** to write a note for today, tomorrow or a day you select in **Calendar**. Check **Event time** to add a time. Moving an event to another day keeps its time. Clear the checkbox to keep just the date. The board highlights days with active notes in bold. Use **Undated** for older notes with no known date. Saving keeps the current filter. Select **View Memo** to jump to a saved note outside that filter. Timed notes appear first, closest to the current time. Untimed notes appear newest first.
 
 Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. Use the upper-right **Rubbish bin** icon to restore a note within 14 days. Close the panel with **Escape** or **Close**.
 

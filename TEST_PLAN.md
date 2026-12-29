@@ -242,8 +242,11 @@ The backup failure test in `tests/test_storage.py` simulates an error from the e
 
 | Check | Result | Evidence |
 | --- | --- | --- |
+| Filter regression | Pass | Before the fix, creating on All switched to Today and showed 8 of 11 active IDs. After the fix, All retained all 11. Further insertions, date filters and resizing matched SQLite IDs exactly, with 13 notes on All, 9 on Today and 3 on Tomorrow. View Memo revealed an out-of-filter note only on request. |
+| Ordering and persistence | Pass | Checked timed insertion at the start, middle and end, tied timestamps, overdue notes and reprioritization after advancing the clock. Untimed notes retained descending ID order through editing and reopening. The Desk preview showed four notes while the board showed all nine in the restart test. |
+| Rendering and motion | Pass | Checked intermediate positions during the 180 ms shift, consecutive saves, resize and navigation interruptions. Each final grid had unique positions and IDs. A note added below the viewport scrolled into view. |
 | Editor and bin | Pass | At 100% and 150% Windows scaling, checked 680 × 450, 900 × 580 and 1100 × 660 windows. The editor stayed within the workspace. Clicking behind it left the active module unchanged. Tab, canceled Escape, failed saves and resizing preserved drafts. Closing the bin preserved the filter and scroll position. Removal, restoration and expiry passed. |
 | Focus and audio | Pass | The countdown advanced while the overlays were open. Qt Multimedia reported PlayingState and advancing playback position for the local test WAV. The completion notification appeared once and the draft survived. |
-| Regression suite | Pass | All 96 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
+| Regression suite | Pass | All 101 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 
 **Review captures** See `build/dev006d-checks/screenshots` for the board, editor and bin. Audible playback, offline system testing and live Chinese IME candidate selection remain open.

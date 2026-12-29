@@ -2,7 +2,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtCore import QDate, QEasingCurve, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QTextCharFormat
 from PySide6.QtWidgets import (
     QButtonGroup, QCalendarWidget, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout,
@@ -325,6 +325,14 @@ class MemoDialog(QDialog):
         super().reject()
 
 
+def board_order(memos: list[Memo], now: datetime) -> list[Memo]:
+    timed = [memo for memo in memos if memo.scheduled_at is not None]
+    untimed = [memo for memo in memos if memo.scheduled_at is None]
+    timed.sort(key=lambda memo: (abs(memo.scheduled_at - now), memo.scheduled_at, -memo.id))
+    untimed.sort(key=lambda memo: memo.id, reverse=True)
+    return timed + untimed
+
+
 class MemoBoard(QWidget):
     def __init__(self, database_path: Path, show_overlay, bin_button: QToolButton) -> None:
         super().__init__()
@@ -333,6 +341,18 @@ class MemoBoard(QWidget):
         self.intended_on = None
         self.undated = False
         self.notes = []
+        self.motion = QVariantAnimation(self)
+        self.motion.setDuration(180)
+        self.motion.setStartValue(0.0)
+        self.motion.setEndValue(1.0)
+        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.motion.valueChanged.connect(self._move_notes)
+        self.motion.finished.connect(self._finish_motion)
+        self.moves = []
+        self.previous_positions = {}
+        self.start_motion = QTimer(self)
+        self.start_motion.setSingleShot(True)
+        self.start_motion.timeout.connect(self._animate_insertion)
         self.date_button = DatePicker(database_path)
         self.calendar = self.date_button.calendar
         self.date_button.picked.connect(self._pick_date)
@@ -370,8 +390,13 @@ class MemoBoard(QWidget):
         self.create_button.clicked.connect(lambda: self.open_memo())
         self.notice = QLabel("Peel a corner to remove a memo. Restore within 14 days.")
         self.notice.setWordWrap(True)
+        self.view_button = QPushButton("View Memo")
+        self.view_button.hide()
+        self.view_button.clicked.connect(self._view_saved)
+        self.saved_target = None
         footer = QHBoxLayout()
         footer.addWidget(self.notice, stretch=1)
+        footer.addWidget(self.view_button)
         footer.addWidget(self.create_button)
         layout = QVBoxLayout(self)
         layout.addLayout(filters)
@@ -380,6 +405,7 @@ class MemoBoard(QWidget):
         layout.addLayout(footer)
 
     def _pick_date(self, day: QDate) -> None:
+        self._clear_target()
         self.calendar.setSelectedDate(day)
         self.intended_on = day.toPython()
         self.undated = False
@@ -391,6 +417,7 @@ class MemoBoard(QWidget):
         self.refresh()
 
     def _filter(self, name: str) -> None:
+        self._clear_target()
         self.intended_on = None
         if name in ("Today", "Tomorrow"):
             self.intended_on = date.today() + timedelta(days=1 if name == "Tomorrow" else 0)
@@ -400,6 +427,7 @@ class MemoBoard(QWidget):
         self.refresh()
 
     def refresh(self, *, preserve_scroll: bool = False) -> None:
+        self._finish_motion()
         bar = self.scroll.verticalScrollBar()
         position = bar.value() if preserve_scroll else 0
         try:
@@ -408,15 +436,21 @@ class MemoBoard(QWidget):
             QMessageBox.warning(self, "Could not load memos", str(error))
             return
         self.date_button.mark_dates()
+        previous = {note.memo.id: note for note in self.notes}
         for note in self.notes:
             self.grid.removeWidget(note)
+        self.notes = []
+        for memo in board_order(memos, datetime.now()):
+            note = previous.get(memo.id)
+            if note is None or note.memo != memo:
+                note = StickyNote(memo, tear_off=self.tear_off)
+                note.clicked.connect(lambda checked=False, item=memo: self.open_memo(item))
+            else:
+                del previous[memo.id]
+            self.notes.append(note)
+        for note in previous.values():
             note.hide()
             note.deleteLater()
-        self.notes = []
-        for memo in memos:
-            note = StickyNote(memo, tear_off=self.tear_off)
-            note.clicked.connect(lambda checked=False, item=memo: self.open_memo(item))
-            self.notes.append(note)
         self.empty.setText("No memos for this date" if self.intended_on else "No memos here yet")
         self.empty.setVisible(not memos)
         self.scroll.setVisible(bool(memos))
@@ -425,8 +459,33 @@ class MemoBoard(QWidget):
         bar.setValue(position)
 
     def resizeEvent(self, event) -> None:
+        self._finish_motion()
         super().resizeEvent(event)
         self._arrange()
+
+    def hideEvent(self, event) -> None:
+        self._finish_motion()
+        super().hideEvent(event)
+
+    def _animate_insertion(self) -> None:
+        previous = self.previous_positions
+        self.previous_positions = {}
+        self.moves = [(note, previous[note], note.pos()) for note in self.notes
+                      if note in previous and previous[note] != note.pos()]
+        if self.moves:
+            self._move_notes(0.0)
+            self.motion.start()
+
+    def _move_notes(self, progress: float) -> None:
+        for note, start, end in self.moves:
+            note.move(start + (end - start) * progress)
+
+    def _finish_motion(self) -> None:
+        self.start_motion.stop()
+        self.previous_positions.clear()
+        self.motion.stop()
+        self._move_notes(1.0)
+        self.moves.clear()
 
     def _arrange(self) -> None:
         columns = max(1, (self.width() - 48) // 204)
@@ -444,31 +503,53 @@ class MemoBoard(QWidget):
             peel.raise_()
 
     def open_memo(self, memo: Memo | None = None) -> None:
+        self._finish_motion()
         dialog = MemoDialog(self, self.database_path, memo)
         self.show_overlay(dialog, dialog.editor, self.sender() or self.create_button)
         dialog.finished.connect(lambda result: self._saved(dialog) if result == QDialog.DialogCode.Accepted else None)
         dialog.finished.connect(dialog.deleteLater)
 
     def _saved(self, dialog: MemoDialog) -> None:
-        memo = dialog.memo
-        day = dialog.saved_day
+        self._clear_target()
+        previous = {note: note.pos() for note in self.notes} if dialog.memo is None else {}
+        self.refresh()
         if dialog.saved_id is None:
             self.notice.setText("Restore from the rubbish bin within 14 days.")
-            self.refresh()
-        elif day and (memo is None or self.undated or (self.intended_on and day != self.intended_on)):
-            if day == date.today():
-                self.filter_buttons["Today"].click()
-            elif day == date.today() + timedelta(days=1):
-                self.filter_buttons["Tomorrow"].click()
-            else:
-                self._pick_date(QDate(day.year, day.month, day.day))
-        else:
-            self.refresh()
+        elif self._focus_note(dialog.saved_id):
+            # Qt assigns new grid positions on the next layout pass.
+            self.previous_positions = previous
+            self.start_motion.start(0)
+        elif dialog.saved_day:
+            self.saved_target = (dialog.saved_id, dialog.saved_day)
+            self.notice.setText(f"Saved for {dialog.saved_day.isoformat()}")
+            self.view_button.show()
+
+    def _clear_target(self) -> None:
+        if self.saved_target is not None:
+            self.saved_target = None
+            self.view_button.hide()
+            self.notice.setText("Peel a corner to remove a memo. Restore within 14 days.")
+
+    def _view_saved(self) -> None:
+        if self.saved_target is None:
+            return
+        memo_id, day = self.saved_target
+        self._pick_date(QDate(day.year, day.month, day.day))
+        if not self._focus_note(memo_id):
+            self.notice.setText("This memo is no longer available on this date.")
+
+    def _focus_note(self, memo_id: int) -> bool:
         for note in self.notes:
-            if note.memo.id == dialog.saved_id:
+            if note.memo.id == memo_id:
                 note.setFocus()
-                self.scroll.ensureWidgetVisible(note)
-                break
+                # New notes may still be at (0, 0) until Qt lays out the grid.
+                QTimer.singleShot(0, note, lambda: self._reveal_note(note))
+                return True
+        return False
+
+    def _reveal_note(self, note: StickyNote) -> None:
+        if note in self.notes and note.hasFocus():
+            self.scroll.ensureWidgetVisible(note)
 
 
 class RubbishBin(QDialog):

@@ -179,8 +179,11 @@ class MemoBoardTests(unittest.TestCase):
         dialog.editor.setPlainText("New memo")
         dialog.submit.click()
         self.app.processEvents()
+        self.assertEqual(board.intended_on, date(2025, 1, 1))
+        self.assertEqual(board.notes, [])
+        self.assertTrue(board.view_button.isVisible())
+        board.view_button.click()
         self.assertEqual(board.intended_on, date.today())
-        self.assertTrue(board.filter_buttons["Today"].isChecked())
         self.assertEqual(board.notes[0].memo.body, "New memo")
         self.assertEqual(board.notes[0].memo.color, "sage")
         self.assertEqual(board.notes[0].memo.posted_on, date.today())
@@ -287,6 +290,132 @@ class MemoBoardTests(unittest.TestCase):
         self.assertIsNone(view.overlay)
         self.assertTrue(create.hasFocus())
 
+    def test_all_keeps_every_active_id_across_insert_edit_and_restart(self) -> None:
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        self.assertEqual(board.notes, [])
+        for i in range(9):
+            board.create_button.click()
+            dialog = view.overlay
+            dialog.editor.setPlainText(f"Memo {i}")
+            if i % 2:
+                dialog.tomorrow_button.click()
+            dialog.submit.click()
+            self.assertTrue(board.filter_buttons["All"].isChecked())
+            self.assertEqual([note.memo.id for note in board.notes], list(range(i + 1, 0, -1)))
+        original = board.notes[-1]
+        original.click()
+        view.overlay.editor.setPlainText("Edited")
+        view.overlay.submit.click()
+        self.assertEqual(board.notes[-1].memo.body, "Edited")
+        self.assertEqual([note.memo.id for note in board.notes], list(range(9, 0, -1)))
+        window.navigation_buttons.button(0).click()
+        self.assertEqual(len(window.desk.memo_corner.notes), 4)
+        reopened = self.open_window()
+        reopened.navigation_buttons.button(1).click()
+        self.assertEqual([note.memo.id for note in reopened.memo_view.board.notes], list(range(9, 0, -1)))
+
+    def test_timed_order_recalculates_and_keeps_overdue_and_ties(self) -> None:
+        now = datetime(2026, 12, 29, 12)
+        ids = [create_schedule_memo(self.db, str(i), now + timedelta(minutes=i))
+               for i in (10, -10, 10, 30)]
+        untimed = create_text_memo(self.db, "Untimed", intended_on=now.date())
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        board = window.memo_view.board
+        with patch("mydesk.memo_board.datetime") as clock:
+            clock.now.return_value = now
+            board._pick_date(QDate(2026, 12, 29))
+            self.assertEqual([n.memo.id for n in board.notes], [ids[1], ids[2], ids[0], ids[3], untimed])
+            clock.now.return_value = now + timedelta(minutes=26)
+            board.refresh()
+            self.assertEqual([n.memo.id for n in board.notes], [ids[3], ids[2], ids[0], ids[1], untimed])
+
+    def test_insert_timed_at_each_priority_and_interrupt_motion(self) -> None:
+        now = datetime(2026, 12, 29, 12)
+        self.addCleanup(self.app.processEvents)
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        with patch("mydesk.memo_board.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            for minute in (20, 40, 10, 30, 50):
+                board.create_button.click()
+                dialog = view.overlay
+                dialog.editor.setPlainText(str(minute))
+                dialog.date_input.setText(now.date().isoformat())
+                dialog.schedule.setChecked(True)
+                dialog.time_input.setText(f"12:{minute}")
+                dialog.submit.click()
+                self.assertEqual([int(n.memo.body) for n in board.notes],
+                                 sorted(int(m.body) for m in list_board_memos(self.db)))
+                if minute == 10:
+                    QTest.qWait(25)
+                    self.assertTrue(board.moves)
+                    board.motion.setCurrentTime(60)
+                    note, start, end = board.moves[0]
+                    self.assertNotIn(note.pos(), (start, end))
+                if minute == 30:
+                    QTest.qWait(25)
+                    self.assertTrue(board.moves)
+                    window.resize(680, 450)
+                    self.app.processEvents()
+                    self.assertFalse(board.moves)
+            self.assertEqual([n.memo.body for n in board.notes], ["10", "20", "30", "40", "50"])
+            board.create_button.click()
+            view.overlay.editor.setPlainText("Untimed")
+            view.overlay.submit.click()
+            board.create_button.click()
+            view.overlay.editor.setPlainText("Newer")
+            view.overlay.submit.click()
+            QTest.qWait(25)
+            self.assertTrue(board.moves)
+            window.navigation_buttons.button(0).click()
+            self.assertFalse(board.moves)
+            window.navigation_buttons.button(1).click()
+            self.app.processEvents()
+            self.assertEqual([n.memo.body for n in board.notes[-2:]], ["Newer", "Untimed"])
+            self.assertEqual(len({n.pos().toTuple() for n in board.notes}), 7)
+            self.assertEqual(board.grid.count(), 7)
+            self.assertCountEqual([n.memo.id for n in board.notes], [m.id for m in list_board_memos(self.db)])
+
+    def test_moving_memo_keeps_filter_until_view_requested(self) -> None:
+        key = create_text_memo(self.db, "Move")
+        keep = create_text_memo(self.db, "Keep")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        board.filter_buttons["Today"].click()
+        board.notes[-1].click()
+        view.overlay.tomorrow_button.click()
+        view.overlay.submit.click()
+        self.assertTrue(board.filter_buttons["Today"].isChecked())
+        self.assertEqual([n.memo.id for n in board.notes], [keep])
+        board.view_button.click()
+        self.assertEqual([n.memo.id for n in board.notes], [key])
+        self.assertFalse(board.view_button.isVisible())
+
+    def test_insertion_below_viewport_reveals_the_saved_note(self) -> None:
+        for minute in range(12):
+            create_schedule_memo(self.db, str(minute), datetime(2026, 12, 29, 12, minute))
+        window = self.open_window()
+        window.resize(680, 450)
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        QTest.qWait(50)
+        board.create_button.click()
+        view.overlay.editor.setPlainText("Last")
+        view.overlay.submit.click()
+        QTest.qWait(250)
+        self.assertEqual(board.notes[-1].memo.body, "Last")
+        self.assertGreater(board.scroll.verticalScrollBar().value(), 0)
+        self.assertFalse(board.notes[-1].visibleRegion().isEmpty())
+
     def test_tomorrow_custom_and_undated_filters_and_posting_dates(self) -> None:
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("INSERT INTO memos (body) VALUES ('Undated')")
@@ -306,7 +435,9 @@ class MemoBoardTests(unittest.TestCase):
         dialog.tomorrow_button.click()
         dialog.submit.click()
         tomorrow = date.today() + timedelta(days=1)
-        self.assertTrue(board.filter_buttons["Tomorrow"].isChecked())
+        self.assertEqual(board.intended_on, historical)
+        self.assertEqual([note.memo.body for note in board.notes], ["Past"])
+        board.view_button.click()
         self.assertEqual(board.intended_on, tomorrow)
         memo, = list_board_memos(initialize_storage(self.root), intended_on=tomorrow)
         self.assertEqual((memo.posted_on, memo.scheduled_at), (date.today(), None))
