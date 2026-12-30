@@ -42,9 +42,11 @@ Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole
 
 The countdown continues while you use other modules. When a session ends, the banner offers **Start break** or **Start study**. You can dismiss it and start the next session from Focus later. Closing MyDesk ends the session.
 
-**Silent** is the default. Select **Music**, choose a local file with **Choose track**, then press **Play**. Playback loops. Use **Pause**, **Resume** and **Volume** as needed. Switching to Silent stops playback and hides the controls. Returning to Music keeps the track and volume and waits for **Play**. The countdown continues in either mode.
+**Silent** is the default. Select **Music** and click the playlist icon to the right of the volume slider. Use **Add tracks** to select one or more local audio files. Select a numbered entry and press **Play**, or double-click it. Hover over an entry to see its full path.
 
-For local development, **Piano · Aria** appears when `.local-data/piano-aria.mp3` is available. Keep that private recording and `piano_music_track.zip` outside distributable builds. The packaged app uses **Choose track** for local audio.
+**Previous** and **Next** switch tracks. **Repeat** loops the current track by default. Turn it off to play through the list once. Switching to Silent stops playback and hides the player. Returning to Music keeps your selection and volume and waits for **Play**. The timer continues in either mode.
+
+The playlist lasts until you close MyDesk. In local development, **Piano · Aria** appears when `.local-data/piano-aria.mp3` is available. Keep that private recording and `piano_music_track.zip` outside distributable builds. The packaged app starts with an empty playlist.
 
 ## Run the automated tests
 
@@ -57,4 +59,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 147 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 150 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

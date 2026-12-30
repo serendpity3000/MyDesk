@@ -1,7 +1,8 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -9,14 +10,33 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidgetItem,
+    QMenu,
     QPushButton,
     QSlider,
+    QStyle,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from .focus_timer import FocusTimer, Phase, TimerState
-from .theme import TitleLabel
+from .theme import TitleLabel, WorkspaceList
+
+
+TRACK_TITLE = Qt.ItemDataRole.UserRole + 1
+
+
+def _playlist_icon() -> QIcon:
+    pixmap = QPixmap(18, 18)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setPen(QPen(QColor("#233b39"), 2))
+    for y in (4, 9, 14):
+        painter.drawPoint(2, y)
+        painter.drawLine(6, y, 16, y)
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _local_piano() -> Path | None:
@@ -38,85 +58,185 @@ class LocalAudio(QWidget):
         self.player.errorOccurred.connect(self._audio_error)
         self.player.playbackStateChanged.connect(self._playback_changed)
 
-        self.choose_button = QPushButton("Choose track")
-        self.choose_button.clicked.connect(self._choose_track)
+        self.player.mediaStatusChanged.connect(self._media_status)
+        self._play_requested = False
+        self._row = -1
+        self.track = TitleLabel()
+        self.track.setText("Select a track")
+        self.track.setMinimumWidth(90)
+        self.previous_button = self._icon_button("Previous track", QStyle.StandardPixmap.SP_MediaSkipBackward)
+        self.next_button = self._icon_button("Next track", QStyle.StandardPixmap.SP_MediaSkipForward)
+        self.previous_button.clicked.connect(lambda: self._step(-1))
+        self.next_button.clicked.connect(lambda: self._step(1))
         self.play_button = QPushButton("Play")
+        self.play_button.setFixedWidth(86)
         self.play_button.setEnabled(False)
         self.play_button.clicked.connect(self._toggle_playback)
+        self.repeat_button = self._icon_button("Repeat current track", QStyle.StandardPixmap.SP_BrowserReload)
+        self.repeat_button.setCheckable(True)
+        self.repeat_button.setChecked(True)
+        self.repeat_button.toggled.connect(self._repeat)
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setAccessibleName("Music volume")
+        self.volume.setToolTip("Volume")
+        self.volume.setFixedWidth(86)
         self.volume.setRange(0, 100)
         self.volume.valueChanged.connect(lambda value: self.output.setVolume(value / 100))
         self.volume.setValue(25)
-        self.track = TitleLabel()
-        self.track.setText("Choose a local audio file")
-        self.status = QLabel()
-        self.status.setProperty("role", "status")
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
+        self.playlist_button = self._icon_button("Playlist", _playlist_icon())
+        self.playlist_button.clicked.connect(self._show_playlist)
 
-        controls = QHBoxLayout()
+        bar = QHBoxLayout(self)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.addWidget(self.track, stretch=1)
+        for control in (self.previous_button, self.play_button, self.next_button, self.repeat_button,
+                        self.volume, self.playlist_button):
+            bar.addWidget(control)
+        self._create_playlist()
+        self._update_navigation()
+
+    def _icon_button(self, label: str, icon: QStyle.StandardPixmap | QIcon) -> QPushButton:
+        if isinstance(icon, QStyle.StandardPixmap):
+            icon = self.style().standardIcon(icon)
+        button = QPushButton(icon, "")
+        button.setFixedWidth(38)
+        button.setAccessibleName(label)
+        button.setToolTip(label)
+        return button
+
+    def _create_playlist(self) -> None:
+        self.popup = QMenu(self)
+        panel = QWidget(self.popup)
+        layout = QVBoxLayout(panel)
+        self.playlist = WorkspaceList()
+        self.playlist.setAccessibleName("Local tracks")
+        self.playlist.setFixedSize(310, 132)
+        self.playlist.currentRowChanged.connect(self._select_row)
+        self.playlist.itemActivated.connect(self._play_selected)
+        self.choose_button = QPushButton("Add tracks")
+        self.choose_button.clicked.connect(self._choose_tracks)
+        layout.addWidget(self.playlist)
+        layout.addWidget(self.choose_button)
+        action = QWidgetAction(self.popup)
+        action.setDefaultWidget(panel)
+        self.popup.addAction(action)
         piano = _local_piano()
         if piano:
-            self.piano_button = QPushButton("Piano · Aria")
-            self.piano_button.setToolTip("Bach · Goldberg Variations · Kimiko Ishizaka")
-            self.piano_button.clicked.connect(lambda: self._select_track(piano, "Piano · Aria"))
-            controls.addWidget(self.piano_button)
-        controls.addWidget(self.choose_button)
-        controls.addWidget(self.play_button)
-        controls.addWidget(QLabel("Volume"))
-        controls.addWidget(self.volume)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.track)
-        layout.addLayout(controls)
-        layout.addWidget(self.status)
-        self.status.hide()
+            self._add_track(piano, "Piano · Aria")
+
+    def _show_playlist(self) -> None:
+        if self.popup.isVisible():
+            self.popup.hide()
+            return
+        self.popup.popup(self.playlist_button.mapToGlobal(self.playlist_button.rect().bottomRight())
+                         - QPoint(self.popup.sizeHint().width(), 0))
+        self.playlist.setFocus()
 
     def set_music_mode(self, enabled: bool) -> None:
         if not enabled:
+            self._play_requested = False
+            self.popup.hide()
             self.player.stop()
+            self.play_button.setText("Play")
         self.setEnabled(enabled)
         self.setVisible(enabled)
+        if enabled and self._row < 0 and self.playlist.count():
+            self.playlist.setCurrentRow(0)
 
-    def _choose_track(self) -> None:
-        filename, _ = QFileDialog.getOpenFileName(
+    def _choose_tracks(self) -> None:
+        filenames, _ = QFileDialog.getOpenFileNames(
             self, "Choose local music", "", "Audio files (*.wav *.mp3 *.flac *.ogg *.m4a *.aac)"
         )
-        if filename:
-            self._select_track(Path(filename), Path(filename).name)
+        if not filenames:
+            return
+        first = self.playlist.count()
+        for filename in filenames:
+            path = Path(filename)
+            self._add_track(path, path.stem)
+        if not self._play_requested:
+            self.playlist.setCurrentRow(first)
 
-    def _select_track(self, path: Path, label: str) -> None:
-        if not self.isEnabled():
+    def _add_track(self, path: Path, label: str) -> None:
+        item = QListWidgetItem(f"{self.playlist.count() + 1}.  {label}")
+        item.setData(TRACK_TITLE, label)
+        item.setData(Qt.ItemDataRole.UserRole, str(path))
+        item.setToolTip(str(path))
+        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, str(path.parent))
+        self.playlist.addItem(item)
+        self._update_navigation()
+
+    def _update_navigation(self) -> None:
+        self.previous_button.setEnabled(self._row > 0)
+        self.next_button.setEnabled(self._row + 1 < self.playlist.count())
+
+    def _select_row(self, row: int) -> None:
+        if not self.isEnabled() or row < 0:
             return
-        if not path.is_file():
-            self.status.setText("This audio file is missing or unreadable. Choose another track.")
-            self.status.show()
-            return
+        self._play_requested = False
         self.player.stop()
-        self.status.clear()
-        self.status.hide()
-        self.track.setText(label)
-        self.play_button.setEnabled(True)
+        self._row = row
+        item = self.playlist.item(row)
+        path = Path(item.data(Qt.ItemDataRole.UserRole))
+        self.track.setText(item.data(TRACK_TITLE))
+        self._update_navigation()
+        self.play_button.setEnabled(path.is_file())
+        if not path.is_file():
+            self.player.setSource(QUrl())
+            self._message("Missing audio file. Choose another track.")
+            return
         self.player.setSource(QUrl.fromLocalFile(str(path)))
+        self.play_button.setText("Play")
+
+    def _step(self, direction: int) -> None:
+        target = self._row + direction
+        if not self.isEnabled() or not 0 <= target < self.playlist.count():
+            return
+        playing = self._play_requested
+        self.playlist.setCurrentRow(target)
+        if playing:
+            self._play_selected()
+
+    def _repeat(self, enabled: bool) -> None:
+        self.player.setLoops(QMediaPlayer.Loops.Infinite if enabled else QMediaPlayer.Loops.Once)
+
+    def _media_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        if (status == QMediaPlayer.MediaStatus.EndOfMedia and self.isEnabled()
+                and self._play_requested and not self.repeat_button.isChecked()
+                and self.player.mediaStatus() == status):
+            if self._row + 1 < self.playlist.count():
+                self._step(1)
+            else:
+                self._play_requested = False
 
     def _toggle_playback(self) -> None:
         if not self.isEnabled():
             return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._play_requested = False
             self.player.pause()
-        elif not Path(self.player.source().toLocalFile()).is_file():
-            self.status.setText("This audio file is missing or unreadable. Choose another track.")
-            self.status.show()
-        elif QMediaDevices.defaultAudioOutput().isNull():
-            self.status.setText("No audio output is available. Connect a device and try again.")
-            self.status.show()
         else:
-            self.status.clear()
-            self.status.hide()
+            self._play_selected()
+
+    def _play_selected(self) -> None:
+        if not self.isEnabled() or not self.play_button.isEnabled():
+            return
+        if not Path(self.player.source().toLocalFile()).is_file():
+            self._message("Missing audio file. Choose another track.")
+        elif QMediaDevices.defaultAudioOutput().isNull():
+            self._message("No audio output is available. Connect a device and try again.")
+        else:
+            self.popup.hide()
+            self.track.setText(self.playlist.item(self._row).data(TRACK_TITLE))
+            self._play_requested = True
             self.player.play()
 
+    def _message(self, message: str) -> None:
+        self._play_requested = False
+        self.track.setText(message)
+
     def _playback_changed(self, state: QMediaPlayer.PlaybackState) -> None:
+        if not self.isEnabled() or (state == QMediaPlayer.PlaybackState.PlayingState and not self._play_requested):
+            return
         self.play_button.setText({
             QMediaPlayer.PlaybackState.StoppedState: "Play",
             QMediaPlayer.PlaybackState.PlayingState: "Pause",
@@ -124,9 +244,9 @@ class LocalAudio(QWidget):
         }[state])
 
     def _audio_error(self, error: QMediaPlayer.Error, message: str) -> None:
-        self.play_button.setEnabled(False)
-        self.status.setText(f"Cannot play this track. Choose another audio file. {message}")
-        self.status.show()
+        if self.isEnabled():
+            self.play_button.setEnabled(False)
+            self._message(f"Cannot play this track. {message}")
 
 
 class FocusView(QWidget):
@@ -207,7 +327,7 @@ class FocusView(QWidget):
         layout.addLayout(settings)
         layout.addWidget(self.validation, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(mode_row)
-        self.audio.setMaximumWidth(540)
+        self.audio.setFixedWidth(520)
         layout.addWidget(self.audio, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch()
         self._display()
@@ -296,4 +416,5 @@ class FocusView(QWidget):
 
     def shutdown(self) -> None:
         self.refresh_timer.stop()
-        self.audio.player.stop()
+        self.audio.set_music_mode(False)
+        self.audio.player.setSource(QUrl())

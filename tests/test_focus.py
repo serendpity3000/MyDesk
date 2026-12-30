@@ -24,7 +24,8 @@ class FocusWindowTests(unittest.TestCase):
         self.root = Path(scratch.name)
         self.now = 0
         self.timer = FocusTimer(lambda: self.now)
-        with patch("mydesk.focus.FocusTimer", return_value=self.timer):
+        with (patch("mydesk.focus.FocusTimer", return_value=self.timer),
+              patch("mydesk.focus._local_piano", return_value=None)):
             self.window = MainWindow(initialize_storage(self.root))
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.close)
@@ -147,7 +148,7 @@ class FocusWindowTests(unittest.TestCase):
         path = self.root / "test.wav"
         self.view.primary_button.click()
         with (
-            patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")),
+            patch.object(QFileDialog, "getOpenFileNames", return_value=([str(path)], "")),
             patch.object(Path, "is_file", return_value=True),
             patch.object(player, "setSource") as source,
             patch.object(player, "source", return_value=QUrl.fromLocalFile(str(path))),
@@ -193,12 +194,12 @@ class FocusWindowTests(unittest.TestCase):
         self.view.study_input.setText("1")
         self.view.primary_button.click()
         path = self.root / "missing.wav"
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+        with patch.object(QFileDialog, "getOpenFileNames", return_value=([str(path)], "")):
             self.audio.choose_button.click()
-        self.assertIn("missing", self.audio.status.text())
+        self.assertIn("Missing", self.audio.track.text())
         self.assertFalse(self.audio.play_button.isEnabled())
         with (
-            patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")),
+            patch.object(QFileDialog, "getOpenFileNames", return_value=([str(path)], "")),
             patch.object(Path, "is_file", return_value=True),
             patch.object(self.audio.player, "setSource"),
             patch.object(self.audio.player, "source", return_value=QUrl.fromLocalFile(str(path))),
@@ -207,9 +208,9 @@ class FocusWindowTests(unittest.TestCase):
             self.audio.choose_button.click()
             output.return_value.isNull.return_value = True
             self.audio.play_button.click()
-            self.assertIn("No audio output", self.audio.status.text())
+            self.assertIn("No audio output", self.audio.track.text())
         self.audio.player.errorOccurred.emit(QMediaPlayer.Error.FormatError, "Unsupported format")
-        self.assertIn("Unsupported format", self.audio.status.text())
+        self.assertIn("Unsupported format", self.audio.track.text())
         self.now = 30_000_000_000
         self.view._tick()
         self.assertEqual(self.view.countdown.text(), "00:30")
@@ -278,7 +279,8 @@ class FocusWindowTests(unittest.TestCase):
             output.return_value.isNull.return_value = False
             self.view.music_button.click()
             self.assertTrue(self.audio.isVisible())
-            self.audio._select_track(path, path.name)
+            self.audio._add_track(path, path.name)
+            self.audio.playlist.setCurrentRow(0)
             self.audio.volume.setValue(42)
             play.assert_not_called()
             self.audio.play_button.click()
@@ -307,16 +309,102 @@ class FocusWindowTests(unittest.TestCase):
         with patch("sys.frozen", True, create=True):
             self.assertIsNone(_local_piano())
             audio = LocalAudio()
-            self.assertFalse(hasattr(audio, "piano_button"))
+            self.assertEqual(audio.playlist.count(), 0)
             self.assertTrue(audio.choose_button.isEnabled())
         path = self.root / "piano.mp3"
         path.touch()
         with patch("mydesk.focus._local_piano", return_value=path):
             audio = LocalAudio()
         with patch.object(audio.player, "setSource") as source, patch.object(audio.player, "play") as play:
-            audio.piano_button.click()
+            audio.set_music_mode(True)
             source.assert_called_once_with(QUrl.fromLocalFile(str(path)))
+            self.assertEqual(audio.track.text(), "Piano · Aria")
             path.unlink()
-            audio.piano_button.click()
-            self.assertIn("missing", audio.status.text())
+            audio.play_button.click()
+            self.assertIn("Missing", audio.track.text())
             play.assert_not_called()
+
+    def test_playlist_tracks_with_identical_titles_use_independent_paths(self):
+        self.view.music_button.click()
+        self.view.primary_button.click()
+        audio = self.audio
+        self.assertFalse(audio.popup.isVisible())
+        self.assertEqual(audio.playlist.count(), 0)
+        paths = [self.root / folder / "Study.wav" for folder in ("first", "second")]
+        for path in paths:
+            path.parent.mkdir()
+            path.touch()
+        with (
+            patch.object(QFileDialog, "getOpenFileNames", return_value=([str(p) for p in paths], "")),
+            patch.object(audio.player, "setSource") as source,
+            patch.object(audio.player, "play") as play,
+        ):
+            audio.choose_button.click()
+            self.assertEqual(audio.playlist.count(), 2)
+            self.assertEqual(audio.track.text(), "Study")
+            source.assert_called_with(QUrl.fromLocalFile(str(paths[0])))
+            audio.next_button.click()
+            source.assert_called_with(QUrl.fromLocalFile(str(paths[1])))
+            self.assertFalse(audio.next_button.isEnabled())
+            audio.previous_button.click()
+            source.assert_called_with(QUrl.fromLocalFile(str(paths[0])))
+            self.assertFalse(audio.previous_button.isEnabled())
+            play.assert_not_called()
+        self.now = 13_500_000_000
+        self.view._tick()
+        self.assertEqual(self.view.countdown.text(), "24:47")
+
+    def test_delayed_end_events_cannot_restart_music_in_silent_or_on_return(self):
+        self.view.music_button.click()
+        self.view.primary_button.click()
+        audio = self.audio
+        player = audio.player
+        end = QMediaPlayer.MediaStatus.EndOfMedia
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(player, "setSource"),
+            patch.object(player, "source", return_value=QUrl.fromLocalFile("first.wav")),
+            patch.object(player, "mediaStatus", return_value=end),
+            patch.object(QMediaDevices, "defaultAudioOutput") as output,
+            patch.object(player, "play") as play,
+        ):
+            output.return_value.isNull.return_value = False
+            audio._add_track(Path("first.wav"), "First")
+            audio._add_track(Path("second.wav"), "Second")
+            audio.playlist.setCurrentRow(0)
+            audio.repeat_button.click()
+            self.assertEqual(player.loops(), QMediaPlayer.Loops.Once)
+            audio.play_button.click()
+            self.view.silent_button.click()
+            player.mediaStatusChanged.emit(end)
+            self.view.music_button.click()
+            player.mediaStatusChanged.emit(end)
+            player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.PlayingState)
+            self.assertEqual(audio.play_button.text(), "Play")
+            self.assertEqual(audio.playlist.currentRow(), 0)
+            play.assert_called_once()
+            audio.play_button.click()
+            player.mediaStatusChanged.emit(end)
+            self.assertEqual(audio.playlist.currentRow(), 1)
+            self.assertEqual(play.call_count, 3)
+            player.mediaStatusChanged.emit(end)
+            self.assertEqual(play.call_count, 3)
+        self.assertEqual(self.timer.state, TimerState.RUNNING)
+
+    def test_missing_playlist_entry_can_be_skipped(self):
+        self.view.music_button.click()
+        self.view.primary_button.click()
+        audio = self.audio
+        missing = self.root / "removed.wav"
+        present = self.root / "available.wav"
+        present.touch()
+        with patch.object(audio.player, "setSource") as source:
+            audio._add_track(missing, "Removed")
+            audio._add_track(present, "Available")
+            audio.playlist.setCurrentRow(0)
+            self.assertIn("Missing", audio.track.text())
+            self.assertFalse(audio.play_button.isEnabled())
+            audio.next_button.click()
+            self.assertTrue(audio.play_button.isEnabled())
+            source.assert_called_with(QUrl.fromLocalFile(str(present)))
+        self.assertTrue(self.view.refresh_timer.isActive())

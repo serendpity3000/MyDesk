@@ -361,3 +361,16 @@ Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1 and Qt Multimedia. Used tem
 | Packaged playback | Pass | Ran a PyInstaller 6.22.3 one-folder Windows test executable with only Windows directories on PATH. Python network calls were blocked during the test. The external WAV fixture played, paused and resumed. Navigation and Silent preserved the countdown. Inspected the package and verified the private archive, MP3 and test WAV were absent. Git ignored the archive and extracted recording. |
 | Regression suite | Pass | All 148 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 16 Focus tests. |
 | Listening and clean offline Windows | Not Run | Physical speaker or headphone audibility requires a listener. The development machine's network state could not be confirmed. A clean Windows test with networking disabled remains open. |
+
+## DEV-009A — Compact music player
+
+Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1. Used temporary application data and local audio files.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Playlist and controls | Pass | Added ten files alongside the local piano entry. The list scrolled and distinguished equal titles by row and path. Keyboard activation started playback. Previous and Next switched sources. With Repeat off, a natural end advanced to the next entry. Tests covered Play, Pause, Resume, volume, repeat and missing files. |
+| Silent and timer | Pass | Silent stopped playback and hid the player and popup. Delayed end and playback-state signals during Silent and after returning to Music did not restart audio. Track operations preserved the countdown. Closing released the temporary files. |
+| Windows layout | Pass | At 680 × 450, 900 × 580 and 1100 × 660 with 100% and 150% scaling, the bar was 520 × 34 logical pixels and the countdown was at least 95 pixels high. The popup started closed and dismissed with Escape. See `build/dev009a-review/compact.png` and `playlist.png`. |
+| Packaged playback | Pass | The PyInstaller test executable used external WAV entries with Python network calls blocked. Verified selection, pause, resume, navigation, switching tracks and Silent. The package contained neither the private archive nor the recording or WAV fixture. Git ignored both private assets. |
+| Regression suite | Pass | All 151 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 19 Focus tests. |
+| Physical listening and clean offline Windows | Not Run | The packaged test ran on the development machine. Host network disconnection and speaker audibility remain unverified. |

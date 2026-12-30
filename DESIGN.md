@@ -157,7 +157,7 @@ Select a document to open it in place. During import, the file picker and valida
 |              Study [25] min      Break [5] min                 |
 |                       [Silent] [Music]                         |
 |                                                                |
-|       [Piano · Aria] [Choose track] [Play]  Volume [---o--]    |
+|  Piano · Aria  [Prev] [Play] [Next] [Repeat] [Volume] [List]   |
 +----------------------------------------------------------------+
 ```
 
@@ -167,9 +167,13 @@ Reset restores the current phase. Skip Break appears during running and paused b
 
 The same Focus view remains active across navigation. A natural completion shows a single banner with Start break or Start study and Dismiss. Dismissing leaves the next-session action available in Focus.
 
-Silent is the default. It stops playback and hides and disables the audio controls. Music restores the selected track and volume. Play starts playback explicitly. Qt Multimedia loops the local recording and supports Pause and Resume. Switching modes and playback failures leave the timer independent. Closing MyDesk stops both.
+Silent is the default. It stops playback, closes the playlist and hides the player. Music restores the selection and volume. Play starts playback explicitly. The timer runs independently of all audio controls.
 
-Source runs offer Piano · Aria when the private file `.local-data/piano-aria.mp3` is present. The shortcut is disabled in packaged builds. The archive and private file are Git-ignored and excluded from release resources. Choose track remains available with or without the piano recording. These settings require no database changes.
+The single-row player shows the track title, Previous, Play or Pause, Next, Repeat, volume and a playlist icon. Long titles have a full-text tooltip. The playlist opens as a scrollable popup so it does not move the countdown. Add tracks accepts multiple local files. Numbered entries store their individual paths, with the full path available on hover. The playlist lasts for the current application session.
+
+Selecting an entry loads it. Double-click or Enter plays it. Previous and Next continue playback only if the user was already playing music. Repeat loops the current track by default. With Repeat off, a natural end advances to the next track and the last track stops. The player checks the current media status and active playback request before advancing. Silent clears that request before stopping the player, so a delayed event cannot restart music. Closing MyDesk releases the media source.
+
+Source runs offer Piano · Aria when the private file `.local-data/piano-aria.mp3` is present. The archive and private file are Git-ignored and excluded from release resources. Packaged builds start with an empty playlist. No database changes are needed.
 
 ## 3. Local storage and notebook evolution
 
