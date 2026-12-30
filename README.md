@@ -38,11 +38,13 @@ Choose **Export as** on a cover to export the last saved version. MyDesk asks be
 
 ## Focus mode
 
-Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings.
+Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings. **Skip Break** ends a running or paused break. **Restart Cycle** works from either phase. Both return to the full study duration and wait for **Start**.
 
 The countdown continues while you use other modules. When a session ends, the banner offers **Start break** or **Start study**. You can dismiss it and start the next session from Focus later. Closing MyDesk ends the session.
 
-Use **Choose track** to select an authorized local audio file, then **Play**. Playback repeats until you pause it, select another track, or close MyDesk. Volume and playback are independent of the timer. MyDesk works offline and includes no bundled music.
+**Silent** is the default. Select **Music**, choose a local file with **Choose track**, then press **Play**. Playback loops. Use **Pause**, **Resume** and **Volume** as needed. Switching to Silent stops playback and hides the controls. Returning to Music keeps the track and volume and waits for **Play**. The countdown continues in either mode.
+
+For local development, **Piano · Aria** appears when `.local-data/piano-aria.mp3` is available. Keep that private recording and `piano_music_track.zip` outside distributable builds. The packaged app uses **Choose track** for local audio.
 
 ## Run the automated tests
 
@@ -55,4 +57,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 143 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 147 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

@@ -27,6 +27,7 @@ dist/
 *.sqlite3-wal
 *.sqlite3-shm
 /.local-data/
+/piano_music_track.zip
 
 # IDE
 .vscode/

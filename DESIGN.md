@@ -151,21 +151,25 @@ Select a document to open it in place. During import, the file picker and valida
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
 |----------------------------------------------------------------|
-|                     Study session                              |
-|                         24:52                                  |
-|              [Pause]             [Reset]                       |
+|                        Break session                           |
+|                            04:52                               |
+|          [Pause] [Reset] [Skip Break] [Restart Cycle]          |
+|              Study [25] min      Break [5] min                 |
+|                       [Silent] [Music]                         |
 |                                                                |
-|         Study [25] min           Break [5] min                 |
-|                                                                |
-|         [Choose track]            [Play]     Volume [----o--]  |
+|       [Piano · Aria] [Choose track] [Play]  Volume [---o--]    |
 +----------------------------------------------------------------+
 ```
 
-Study and break durations default to 25 and 5 minutes. Both accept whole minutes from 1 to 1,440. Invalid input disables Start and displays the allowed range. The fields are editable before starting and after reset. A running or paused session keeps its original settings.
+Study and break durations default to 25 and 5 minutes. Both accept whole minutes from 1 to 1,440. Invalid input disables Start and displays the allowed range. Running and paused sessions keep their original settings.
 
-The main window keeps the same Focus view across navigation. The timer signals completion once when the remaining time reaches zero, including when a late pause detects expiry. A banner above the current view offers Start break or Start study and Dismiss. The next session starts only when requested. Dismissing the banner leaves the next-session action available in Focus.
+Reset restores the current phase. Skip Break appears during running and paused breaks. It and Restart Cycle cancel the active deadline, clear the completion banner and return to the full configured study duration in Ready. Starting again requires an explicit action. A late timer refresh ignores a canceled session. Reset checks for expiry first, so a deadline reached before a delayed refresh still generates one completion notice.
 
-Choose an authorized local audio file and use Play, Pause, Resume, and Volume. `QMediaPlayer` repeats the selected file through `QAudioOutput`. Audio continues independently across navigation, timer controls, and session changes. Missing files, unavailable devices, and playback errors produce a message in Focus. Closing MyDesk stops the timer and playback. The application includes no release music.
+The same Focus view remains active across navigation. A natural completion shows a single banner with Start break or Start study and Dismiss. Dismissing leaves the next-session action available in Focus.
+
+Silent is the default. It stops playback and hides and disables the audio controls. Music restores the selected track and volume. Play starts playback explicitly. Qt Multimedia loops the local recording and supports Pause and Resume. Switching modes and playback failures leave the timer independent. Closing MyDesk stops both.
+
+Source runs offer Piano · Aria when the private file `.local-data/piano-aria.mp3` is present. The shortcut is disabled in packaged builds. The archive and private file are Git-ignored and excluded from release resources. Choose track remains available with or without the piano recording. These settings require no database changes.
 
 ## 3. Local storage and notebook evolution
 

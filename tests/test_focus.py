@@ -142,6 +142,7 @@ class FocusWindowTests(unittest.TestCase):
         self.assertEqual(self.timer.state, TimerState.READY)
 
     def test_audio_controls_and_navigation_are_independent_of_timer(self) -> None:
+        self.view.music_button.click()
         player = self.audio.player
         path = self.root / "test.wav"
         self.view.primary_button.click()
@@ -188,6 +189,7 @@ class FocusWindowTests(unittest.TestCase):
             self.assertEqual(self.timer.state, TimerState.RUNNING)
 
     def test_audio_errors_leave_timer_running(self) -> None:
+        self.view.music_button.click()
         self.view.study_input.setText("1")
         self.view.primary_button.click()
         path = self.root / "missing.wav"
@@ -199,6 +201,7 @@ class FocusWindowTests(unittest.TestCase):
             patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")),
             patch.object(Path, "is_file", return_value=True),
             patch.object(self.audio.player, "setSource"),
+            patch.object(self.audio.player, "source", return_value=QUrl.fromLocalFile(str(path))),
             patch.object(QMediaDevices, "defaultAudioOutput") as output,
         ):
             self.audio.choose_button.click()
@@ -221,3 +224,99 @@ class FocusWindowTests(unittest.TestCase):
             self.assertTrue(self.window.close())
             stop.assert_called_once()
         self.assertFalse(self.view.refresh_timer.isActive())
+
+    def test_skip_and_restart_clear_deadlines_without_false_notices(self):
+        self.view.study_input.setText("2")
+        self.view.break_input.setText("1")
+        notices = QSignalSpy(self.view.session_completed)
+        self.assertFalse(self.view.skip_button.isVisible())
+        self.view.primary_button.click()
+        self.now = 120_000_000_000
+        self.view._tick()
+        self.assertEqual(notices.count(), 1)
+        self.view.restart_button.click()
+        self.assertFalse(self.window.focus_notice.isVisible())
+        for pause in (False, True):
+            self.view.primary_button.click()
+            self.now += 120_000_000_000
+            self.view._tick()
+            self.view.primary_button.click()
+            self.assertTrue(self.view.skip_button.isVisible())
+            if pause:
+                self.view.primary_button.click()
+            self.view.skip_button.click()
+            self.assertEqual(self.timer.phase, Phase.STUDY)
+            self.assertEqual(self.timer.state, TimerState.READY)
+            self.assertEqual(self.view.countdown.text(), "02:00")
+            self.assertFalse(self.view.refresh_timer.isActive())
+            self.now += 60_000_000_000
+            self.view._tick()
+        self.assertEqual(notices.count(), 3)
+        self.view.primary_button.click()
+        self.now += 120_000_000_000
+        self.view.restart_button.click()
+        self.view._tick()
+        self.assertEqual(notices.count(), 3)
+        self.assertEqual(self.view.countdown.text(), "02:00")
+
+    def test_silent_mode_stops_playback_and_requires_explicit_play(self):
+        self.assertTrue(self.view.silent_button.isChecked())
+        self.assertFalse(self.audio.isVisible())
+        self.assertFalse(self.audio.isEnabled())
+        self.view.study_input.setText("1")
+        self.view.primary_button.click()
+        path = self.root / "music.wav"
+        path.touch()
+        player = self.audio.player
+        with (
+            patch.object(player, "setSource"),
+            patch.object(player, "source", return_value=QUrl.fromLocalFile(str(path))),
+            patch.object(player, "stop") as stop,
+            patch.object(player, "play") as play,
+            patch.object(QMediaDevices, "defaultAudioOutput") as output,
+        ):
+            output.return_value.isNull.return_value = False
+            self.view.music_button.click()
+            self.assertTrue(self.audio.isVisible())
+            self.audio._select_track(path, path.name)
+            self.audio.volume.setValue(42)
+            play.assert_not_called()
+            self.audio.play_button.click()
+            play.assert_called_once()
+            stop.reset_mock()
+            self.now = 12_500_000_000
+            self.view.silent_button.click()
+            stop.assert_called_once()
+            self.assertFalse(self.audio.isEnabled())
+            self.audio.play_button.click()
+            self.view.music_button.click()
+            play.assert_called_once()
+            self.assertEqual(self.audio.volume.value(), 42)
+            self.assertEqual(self.audio.track.text(), path.name)
+            self.assertEqual(player.loops(), QMediaPlayer.Loops.Infinite)
+            self.view._tick()
+            self.assertEqual(self.view.countdown.text(), "00:48")
+            self.view.silent_button.click()
+            self.now = 60_000_000_000
+            self.view._tick()
+            self.assertTrue(self.window.focus_notice.isVisible())
+
+    def test_private_piano_is_optional_and_never_autoplays(self):
+        from mydesk.focus import LocalAudio, _local_piano
+
+        with patch("sys.frozen", True, create=True):
+            self.assertIsNone(_local_piano())
+            audio = LocalAudio()
+            self.assertFalse(hasattr(audio, "piano_button"))
+            self.assertTrue(audio.choose_button.isEnabled())
+        path = self.root / "piano.mp3"
+        path.touch()
+        with patch("mydesk.focus._local_piano", return_value=path):
+            audio = LocalAudio()
+        with patch.object(audio.player, "setSource") as source, patch.object(audio.player, "play") as play:
+            audio.piano_button.click()
+            source.assert_called_once_with(QUrl.fromLocalFile(str(path)))
+            path.unlink()
+            audio.piano_button.click()
+            self.assertIn("missing", audio.status.text())
+            play.assert_not_called()

@@ -45,8 +45,19 @@ class FocusTimer:
 
     def reset(self) -> None:
         self.state = TimerState.READY
+        self._deadline = 0
         minutes = self.study_minutes if self.phase is Phase.STUDY else self.break_minutes
         self._remaining = minutes * 60 * NANOSECONDS_PER_SECOND
+
+    def restart_cycle(self) -> None:
+        self.phase = Phase.STUDY
+        self.reset()
+
+    def skip_break(self) -> bool:
+        if self.phase is not Phase.BREAK or self.state not in (TimerState.RUNNING, TimerState.PAUSED):
+            return False
+        self.restart_cycle()
+        return True
 
     @property
     def remaining_seconds(self) -> int:

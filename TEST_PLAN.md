@@ -346,3 +346,18 @@ Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Tests used temporary SQ
 | Rollback | Pass | A SQLite trigger raised an error on the second row. All three eligible records remained active and the bin stayed empty. |
 | Windows interface | Pass | The Today filter remained selected while cleanup covered all dates. The board, calendar, Desk and bin refreshed. Verified Cancel as the default, the all-dates message and the footer at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
 | Regression suite | Pass | All 156 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 14 memo lifecycle tests. |
+
+## DEV-009 — Focus cycle and listening modes
+
+Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1 and Qt Multimedia. Used temporary application data and the original local piano recording.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Cycle and timing | Pass | Controlled-clock tests covered running and paused breaks, repeated Skip Break, Restart Cycle, expired deadlines, delayed refreshes and fractional pause/resume. Cancellation restored the configured study duration and produced no extra notice. Reset retained the current phase and its existing completion boundary. |
+| Modes and navigation | Pass | Silent hid and disabled playback controls. Switching modes retained the timer deadline and volume. Music required Play after selection and after returning from Silent. Completion notices remained visible in Silent. Tested navigation across all four modules and the Desk. |
+| Local recording | Pass | The archive contained 31 MP3s. Extracted only the first Aria to `.local-data/piano-aria.mp3` and verified its CRC. Qt decoded the 299.52-second recording. Pause held position, Resume advanced it, and seeking near the end confirmed looping. Missing-file and device errors left the timer running. |
+| Output volume | Pass | Windows audio session peak readings on the same passage rose from 0.004711 at 12% to 0.011779 at 30%. At 0% the peak was zero. These readings measure the application output signal. |
+| Layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The countdown, break controls and music controls fit. Captures are in `build/dev009-checks/screenshots`. |
+| Packaged playback | Pass | Ran a PyInstaller 6.22.3 one-folder Windows test executable with only Windows directories on PATH. Python network calls were blocked during the test. The external WAV fixture played, paused and resumed. Navigation and Silent preserved the countdown. Inspected the package and verified the private archive, MP3 and test WAV were absent. Git ignored the archive and extracted recording. |
+| Regression suite | Pass | All 148 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 16 Focus tests. |
+| Listening and clean offline Windows | Not Run | Physical speaker or headphone audibility requires a listener. The development machine's network state could not be confirmed. A clean Windows test with networking disabled remains open. |

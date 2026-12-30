@@ -64,6 +64,28 @@ class FocusTimerTests(unittest.TestCase):
         self.timer.configure(1440, 1)
         self.assertEqual(self.timer.remaining_seconds, 86400)
 
+    def test_skip_only_applies_to_a_live_break_and_restart_uses_a_new_deadline(self) -> None:
+        self.timer.start()
+        self.assertFalse(self.timer.skip_break())
+        self.now = 120_000_000_000
+        self.assertTrue(self.timer.tick())
+        self.timer.start()
+        self.now += 30_000_000_000
+        self.assertTrue(self.timer.skip_break())
+        self.assertFalse(self.timer.skip_break())
+        self.assertEqual(self.timer.phase, Phase.STUDY)
+        self.assertEqual(self.timer.remaining_seconds, 120)
+        self.timer.start()
+        self.now += 30_000_000_000
+        self.assertFalse(self.timer.tick())
+        self.assertEqual(self.timer.remaining_seconds, 90)
+        self.timer.pause()
+        self.timer.restart_cycle()
+        self.assertEqual(self.timer.state, TimerState.READY)
+        self.assertEqual(self.timer.remaining_seconds, 120)
+        self.now += 120_000_000_000
+        self.assertFalse(self.timer.tick())
+
     def test_completion_once_and_explicit_next_session(self) -> None:
         self.timer.start()
         self.now = 300_000_000_000

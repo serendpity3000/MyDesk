@@ -1,8 +1,10 @@
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -13,7 +15,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .focus_timer import FocusTimer, TimerState
+from .focus_timer import FocusTimer, Phase, TimerState
+from .theme import TitleLabel
+
+
+def _local_piano() -> Path | None:
+    if getattr(sys, "frozen", False):
+        return None
+    path = Path(__file__).resolve().parents[1] / ".local-data" / "piano-aria.mp3"
+    return path if path.is_file() else None
 
 
 class LocalAudio(QWidget):
@@ -38,49 +48,72 @@ class LocalAudio(QWidget):
         self.volume.setRange(0, 100)
         self.volume.valueChanged.connect(lambda value: self.output.setVolume(value / 100))
         self.volume.setValue(25)
-        self.track = QLabel("Choose a local audio file")
-        self.track.setTextFormat(Qt.TextFormat.PlainText)
-        self.track.setWordWrap(True)
+        self.track = TitleLabel()
+        self.track.setText("Choose a local audio file")
         self.status = QLabel()
         self.status.setProperty("role", "status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
 
         controls = QHBoxLayout()
+        piano = _local_piano()
+        if piano:
+            self.piano_button = QPushButton("Piano · Aria")
+            self.piano_button.setToolTip("Bach · Goldberg Variations · Kimiko Ishizaka")
+            self.piano_button.clicked.connect(lambda: self._select_track(piano, "Piano · Aria"))
+            controls.addWidget(self.piano_button)
         controls.addWidget(self.choose_button)
         controls.addWidget(self.play_button)
         controls.addWidget(QLabel("Volume"))
         controls.addWidget(self.volume)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.track)
         layout.addLayout(controls)
         layout.addWidget(self.status)
+        self.status.hide()
+
+    def set_music_mode(self, enabled: bool) -> None:
+        if not enabled:
+            self.player.stop()
+        self.setEnabled(enabled)
+        self.setVisible(enabled)
 
     def _choose_track(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
             self, "Choose local music", "", "Audio files (*.wav *.mp3 *.flac *.ogg *.m4a *.aac)"
         )
-        if not filename:
+        if filename:
+            self._select_track(Path(filename), Path(filename).name)
+
+    def _select_track(self, path: Path, label: str) -> None:
+        if not self.isEnabled():
             return
-        path = Path(filename)
         if not path.is_file():
             self.status.setText("This audio file is missing or unreadable. Choose another track.")
+            self.status.show()
             return
         self.player.stop()
         self.status.clear()
-        self.track.setText(path.name)
+        self.status.hide()
+        self.track.setText(label)
         self.play_button.setEnabled(True)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 
     def _toggle_playback(self) -> None:
+        if not self.isEnabled():
+            return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
-        elif QMediaDevices.defaultAudioOutput().isNull():
-            self.status.setText("No audio output is available. Connect a device and try again.")
         elif not Path(self.player.source().toLocalFile()).is_file():
             self.status.setText("This audio file is missing or unreadable. Choose another track.")
+            self.status.show()
+        elif QMediaDevices.defaultAudioOutput().isNull():
+            self.status.setText("No audio output is available. Connect a device and try again.")
+            self.status.show()
         else:
             self.status.clear()
+            self.status.hide()
             self.player.play()
 
     def _playback_changed(self, state: QMediaPlayer.PlaybackState) -> None:
@@ -93,6 +126,7 @@ class LocalAudio(QWidget):
     def _audio_error(self, error: QMediaPlayer.Error, message: str) -> None:
         self.play_button.setEnabled(False)
         self.status.setText(f"Cannot play this track. Choose another audio file. {message}")
+        self.status.show()
 
 
 class FocusView(QWidget):
@@ -110,7 +144,7 @@ class FocusView(QWidget):
         self.phase_label.setProperty("role", "heading")
         self.countdown = QLabel()
         font = self.countdown.font()
-        font.setPointSize(38)
+        font.setPointSize(56)
         font.setBold(True)
         self.countdown.setFont(font)
         self.primary_button = QPushButton()
@@ -118,20 +152,39 @@ class FocusView(QWidget):
         self.primary_button.clicked.connect(self.toggle_timer)
         self.reset_button = QPushButton("Reset")
         self.reset_button.clicked.connect(self._reset)
+        self.skip_button = QPushButton("Skip Break")
+        self.skip_button.clicked.connect(lambda: self._restart_cycle(skip_break=True))
+        self.restart_button = QPushButton("Restart Cycle")
+        self.restart_button.clicked.connect(self._restart_cycle)
         self.study_input = QLineEdit(str(self.timer.study_minutes))
         self.break_input = QLineEdit(str(self.timer.break_minutes))
         self.validation = QLabel()
         self.validation.setProperty("role", "status")
         self.validation.setWordWrap(True)
         self.audio = LocalAudio()
+        self.silent_button = QPushButton("Silent")
+        self.music_button = QPushButton("Music")
+        self.modes = QButtonGroup(self)
+        mode_row = QHBoxLayout()
+        mode_row.addStretch()
+        for button in (self.silent_button, self.music_button):
+            button.setCheckable(True)
+            button.setMinimumWidth(96)
+            self.modes.addButton(button)
+            mode_row.addWidget(button)
+        mode_row.addStretch()
+        self.silent_button.setChecked(True)
+        self.audio.set_music_mode(False)
+        self.music_button.toggled.connect(self.audio.set_music_mode)
 
         controls = QHBoxLayout()
         controls.addStretch()
         controls.addWidget(self.primary_button)
         controls.addWidget(self.reset_button)
+        controls.addWidget(self.skip_button)
+        controls.addWidget(self.restart_button)
         controls.addStretch()
-        self.primary_button.setMinimumWidth(136)
-        self.reset_button.setMinimumWidth(136)
+        self.primary_button.setMinimumWidth(112)
         settings = QHBoxLayout()
         settings.addStretch()
         for name, field in (("Study", self.study_input), ("Break", self.break_input)):
@@ -146,14 +199,14 @@ class FocusView(QWidget):
         settings.addStretch()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(40, 12, 40, 12)
+        layout.setContentsMargins(16, 8, 16, 8)
         layout.addStretch()
         layout.addWidget(self.phase_label, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.countdown, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(controls)
         layout.addLayout(settings)
         layout.addWidget(self.validation, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addSpacing(18)
+        layout.addLayout(mode_row)
         self.audio.setMaximumWidth(540)
         layout.addWidget(self.audio, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch()
@@ -172,9 +225,11 @@ class FocusView(QWidget):
             self.timer.configure(self._minutes(self.study_input), self._minutes(self.break_input))
         except ValueError as error:
             self.validation.setText(str(error))
+            self.validation.show()
             self.primary_button.setEnabled(False)
             return
         self.validation.clear()
+        self.validation.hide()
         self.primary_button.setEnabled(True)
         self._display()
 
@@ -200,6 +255,16 @@ class FocusView(QWidget):
         self.timer.reset()
         self._configure()
 
+    def _restart_cycle(self, *, skip_break: bool = False) -> None:
+        if skip_break:
+            if not self.timer.skip_break():
+                return
+        else:
+            self.timer.restart_cycle()
+        self.refresh_timer.stop()
+        self.clear_notification.emit()
+        self._configure()
+
     def _tick(self) -> None:
         if self.timer.tick():
             self._display(completed=True)
@@ -214,6 +279,7 @@ class FocusView(QWidget):
         state = self.timer.state
         self._update_countdown()
         self.phase_label.setText(f"{self.timer.phase.value} session")
+        self.skip_button.setVisible(self.timer.phase is Phase.BREAK and state in (TimerState.RUNNING, TimerState.PAUSED))
         self.study_input.setEnabled(state is TimerState.READY)
         self.break_input.setEnabled(state is TimerState.READY)
         self.primary_button.setText({
