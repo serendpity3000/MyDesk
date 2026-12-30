@@ -408,6 +408,35 @@ def _now_us() -> int:
     return time_ns() // 1000
 
 
+_EXPIRED_MEMOS = f"removed_at IS NULL AND {_INTENDED_DATE} < ?"
+
+
+def _expired_ids(connection: sqlite3.Connection, today: date) -> tuple[int, ...]:
+    rows = connection.execute(
+        f"SELECT id FROM memos WHERE {_EXPIRED_MEMOS} ORDER BY id", (today.isoformat(),)
+    )
+    return tuple(row[0] for row in rows)
+
+
+def expired_memo_ids(database_path: Path, today: date) -> tuple[int, ...]:
+    with _data_connection(database_path, "memo") as connection:
+        return _expired_ids(connection, today)
+
+
+def clear_expired_memos(database_path: Path, today: date, confirmed_ids: tuple[int, ...]) -> bool:
+    """Return False when the user needs to confirm a different set."""
+    with _data_connection(database_path, "memo") as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if today != date.today() or _expired_ids(connection, today) != confirmed_ids:
+            return False
+        updated = connection.execute(
+            f"UPDATE memos SET removed_at = ? WHERE {_EXPIRED_MEMOS}", (_now_us(), today.isoformat())
+        )
+        if updated.rowcount != len(confirmed_ids):
+            raise StorageError("The expired memos could not all be moved. Please try again.")
+        return True
+
+
 def remove_memo(database_path: Path, memo_id: int, *, scheduled: bool) -> None:
     with _data_connection(database_path, "memo") as connection:
         connection.execute("BEGIN IMMEDIATE")

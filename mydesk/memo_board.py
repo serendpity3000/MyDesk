@@ -13,9 +13,9 @@ from PySide6.QtWidgets import (
 from .sticky import LINE_WIDTH, MAX_LINES, PAPER, PaperPeel, StickyEditor, StickyNote
 from .theme import WORKSPACE_STYLE
 from .storage import (
-    Memo, StorageError, create_schedule_memo, create_text_memo, delete_schedule_memo,
+    Memo, StorageError, clear_expired_memos, create_schedule_memo, create_text_memo, delete_schedule_memo,
     delete_text_memo, edit_board_memo, list_board_memos, list_intended_dates, list_removed_memos,
-    remove_memo, restore_memo,
+    expired_memo_ids, remove_memo, restore_memo,
 )
 
 
@@ -334,6 +334,8 @@ def board_order(memos: list[Memo], now: datetime) -> list[Memo]:
 
 
 class MemoBoard(QWidget):
+    bulk_removed = Signal()
+
     def __init__(self, database_path: Path, show_overlay, bin_button: QToolButton) -> None:
         super().__init__()
         self.database_path = database_path
@@ -394,9 +396,16 @@ class MemoBoard(QWidget):
         self.view_button.hide()
         self.view_button.clicked.connect(self._view_saved)
         self.saved_target = None
+        self.clear_expired_button = QPushButton("Clear Expired Memos (0)")
+        self.clear_expired_button.setProperty("role", "danger")
+        self.clear_expired_button.setToolTip("Move past memos across all dates to the rubbish bin")
+        self.clear_expired_button.setEnabled(False)
+        self.clear_expired_button.clicked.connect(self._clear_expired)
+        self._board_day = None
         footer = QHBoxLayout()
         footer.addWidget(self.notice, stretch=1)
         footer.addWidget(self.view_button)
+        footer.addWidget(self.clear_expired_button)
         footer.addWidget(self.create_button)
         layout = QVBoxLayout(self)
         layout.addLayout(filters)
@@ -426,13 +435,63 @@ class MemoBoard(QWidget):
         self.date_button.setText("Calendar")
         self.refresh()
 
+    def _expired_snapshot(self) -> tuple[date, tuple[int, ...]]:
+        today = date.today()
+        ids = expired_memo_ids(self.database_path, today)
+        self.clear_expired_button.setText(f"Clear Expired Memos ({len(ids)})")
+        self.clear_expired_button.setEnabled(bool(ids))
+        return today, ids
+
+    def refresh_date(self) -> None:
+        if not self.isVisible() or self._board_day == date.today():
+            return
+        selected = self.filters.checkedButton()
+        if selected in (self.filter_buttons["Today"], self.filter_buttons["Tomorrow"]):
+            self._filter(selected.text())
+        else:
+            self.refresh(preserve_scroll=True)
+
+    def _clear_expired(self) -> None:
+        buttons = QMessageBox.StandardButton
+        prefix = ""
+        try:
+            while True:
+                today, ids = self._expired_snapshot()
+                if not ids:
+                    self.refresh(preserve_scroll=True)
+                    return
+                message = (
+                    f"{prefix}Move {len(ids)} expired memos to the rubbish bin?\n\n"
+                    f"This includes all active memos dated before {today.isoformat()} across all dates, "
+                    "regardless of the current filter. You can restore them within 14 days."
+                )
+                answer = QMessageBox.question(
+                    self, "Clear Expired Memos", message, buttons.Yes | buttons.Cancel, buttons.Cancel
+                )
+                if answer != buttons.Yes:
+                    self.refresh_date()
+                    return
+                if clear_expired_memos(self.database_path, today, ids):
+                    break
+                prefix = "The eligible memos have changed. Please confirm the updated selection.\n\n"
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not clear expired memos", str(error))
+            return
+        if self.saved_target and self.saved_target[0] in ids:
+            self._clear_target()
+        self.refresh_date()
+        self.refresh(preserve_scroll=True)
+        self.bulk_removed.emit()
+
     def refresh(self, *, preserve_scroll: bool = False) -> None:
         self._finish_motion()
         bar = self.scroll.verticalScrollBar()
         position = bar.value() if preserve_scroll else 0
         try:
             memos = list_board_memos(self.database_path, intended_on=self.intended_on, undated=self.undated)
+            self._board_day, _ = self._expired_snapshot()
         except StorageError as error:
+            self.clear_expired_button.setEnabled(False)
             QMessageBox.warning(self, "Could not load memos", str(error))
             return
         self.date_button.mark_dates()

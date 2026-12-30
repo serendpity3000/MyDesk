@@ -334,3 +334,15 @@ Windows 10 22H2 x64 (build 19045), CPython 3.14.11, SQLite 3.50.4 and pip 26.3. 
 | Windows packaging | Pass | Built a disposable export check with PyInstaller 6.22.3, `--onedir --console --collect-data docx`. With only Windows directories on PATH, the executable exported TXT, PDF and DOCX, reopened the Word file with its inline image and recovered all 150 numbered lines across four PDF pages. Qt text extraction split some words across lines. Checked the rendered page and compared the extracted text ignoring whitespace. |
 | Regression suite | Pass | All 138 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 | Microsoft Word and clean-machine installation | Not Run | Word may reflow text, change fonts and spacing, continue list numbering and paginate differently from the editor. Verify the layout in Word and repeat the packaged checks on a clean offline Windows machine during release testing. |
+
+## DEV-010 — Bulk expired memo cleanup
+
+Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Tests used temporary SQLite databases and a controlled clock.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Eligibility and retention | Pass | Moved past text and scheduled memos with a shared timestamp. Excluded today's midnight event, future and undated memos. Existing bin timestamps survived. Reopened the database, restored original content and metadata, and verified purge at exactly 14 days. |
+| Confirmation and date changes | Pass | Cancel preserved all records. Changing eligible IDs while keeping the count constant required a new confirmation. Simulated midnight while the prompt was open and verified renewed consent and the updated count. |
+| Rollback | Pass | A SQLite trigger raised an error on the second row. All three eligible records remained active and the bin stayed empty. |
+| Windows interface | Pass | The Today filter remained selected while cleanup covered all dates. The board, calendar, Desk and bin refreshed. Verified Cancel as the default, the all-dates message and the footer at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
+| Regression suite | Pass | All 156 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 14 memo lifecycle tests. |

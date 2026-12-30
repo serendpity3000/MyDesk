@@ -96,6 +96,144 @@ class MemoLifecycleTests(unittest.TestCase):
         self.app.processEvents()
         return window
 
+    def test_bulk_cleanup_preserves_metadata_and_existing_removal_times(self):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        past = storage.create_text_memo(self.db, "First\n第二行", color="peach", intended_on=yesterday)
+        event = storage.create_schedule_memo(self.db, "Lab", datetime.combine(yesterday, time(23, 59, 59)), color="sky")
+        current = storage.create_schedule_memo(self.db, "Today", datetime.combine(today, time.min))
+        future = storage.create_text_memo(self.db, "Tomorrow", intended_on=today + timedelta(days=1))
+        undated = storage.create_text_memo(self.db, "Unknown")
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE memos SET intended_on = NULL, posted_on = NULL WHERE id = ?", (undated,))
+        previous = storage.create_text_memo(self.db, "Already removed", intended_on=yesterday)
+        storage.delete_text_memo(self.db, previous)
+        before = storage.list_removed_memos(self.db)[0]
+        original = storage.list_board_memos(self.db)
+        self.now += 10_000_000
+        ids = storage.expired_memo_ids(self.db, today)
+        self.assertEqual(ids, (past, event))
+        self.assertTrue(storage.clear_expired_memos(self.db, today, ids))
+        db = storage.initialize_storage(self.root)
+        self.assertEqual({m.id for m in storage.list_board_memos(db)}, {current, future, undated})
+        removed = {entry.memo.id: entry for entry in storage.list_removed_memos(db)}
+        self.assertEqual(removed[previous], before)
+        for key in ids:
+            self.assertEqual(removed[key].removed_at, self.now)
+            storage.restore_memo(db, removed[key])
+        self.assertEqual(storage.list_board_memos(db), original)
+        self.assertTrue(storage.clear_expired_memos(db, today, ids))
+        self.now += storage.RETENTION_US - 1
+        self.assertEqual(storage.purge_expired_memos(db), 1)
+        self.assertEqual(len(storage.list_removed_memos(db)), 2)
+        self.now += 1
+        self.assertEqual(storage.purge_expired_memos(db), 2)
+        self.assertEqual({m.id for m in storage.list_board_memos(db)}, {current, future, undated})
+
+    def test_bulk_rollback_after_partial_update(self):
+        today = date.today()
+        past = today - timedelta(days=1)
+        keys = [storage.create_text_memo(self.db, str(i), intended_on=past) for i in range(3)]
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute(f"""CREATE TRIGGER fail_bulk BEFORE UPDATE OF removed_at ON memos
+                WHEN OLD.id = {keys[1]} BEGIN SELECT RAISE(FAIL, 'Failed halfway'); END""")
+        with self.assertRaisesRegex(storage.StorageError, "Failed halfway"):
+            storage.clear_expired_memos(self.db, today, tuple(keys))
+        self.assertEqual(storage.expired_memo_ids(self.db, today), tuple(keys))
+        self.assertEqual(storage.list_removed_memos(self.db), [])
+
+    def test_bulk_confirmation_and_refresh_across_filters(self):
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        one = storage.create_text_memo(self.db, "Past", intended_on=yesterday)
+        two = storage.create_text_memo(self.db, "Earlier", intended_on=yesterday - timedelta(days=3))
+        active = storage.create_text_memo(self.db, "Today")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        board.filter_buttons["Today"].click()
+        button = board.clear_expired_button
+        self.assertEqual(button.text(), "Clear Expired Memos (2)")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel) as prompt:
+            button.click()
+        self.assertIn("across all dates", prompt.call_args.args[2])
+        self.assertEqual(prompt.call_args.args[-1], QMessageBox.StandardButton.Cancel)
+        self.assertEqual(storage.memo_count(self.db), 3)
+        self.assertEqual(storage.list_removed_memos(self.db), [])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            button.click()
+        self.assertFalse(button.isEnabled())
+        self.assertEqual(button.text(), "Clear Expired Memos (0)")
+        self.assertTrue(board.filter_buttons["Today"].isChecked())
+        self.assertEqual([n.memo.id for n in board.notes], [active])
+        self.assertEqual([n.memo.id for n in window.desk.memo_corner.notes], [active])
+        self.assertEqual({entry.memo.id for entry in view.bin.entries}, {one, two})
+        self.assertFalse(board.findChildren(PaperPeel))
+        day = QDate.fromString(yesterday.isoformat(), "yyyy-MM-dd")
+        board._pick_date(day)
+        self.assertNotEqual(board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
+        view.bin_button.click()
+        view.bin._restore(next(entry for entry in view.bin.entries if entry.memo.id == one))
+        view.bin.close_button.click()
+        self.assertEqual([n.memo.id for n in board.notes], [one])
+        self.assertEqual(board.calendar.dateTextFormat(day).fontWeight(), QFont.Weight.Bold)
+        self.assertEqual(button.text(), "Clear Expired Memos (1)")
+
+    def test_bulk_requires_renewed_consent_for_equal_count_replacement(self):
+        today = date.today()
+        past = today - timedelta(days=1)
+        old = storage.create_text_memo(self.db, "Old", intended_on=past)
+        replacement = storage.create_text_memo(self.db, "New")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        board = window.memo_view.board
+
+        def confirm_then_cancel(*args):
+            if "changed" in args[2]:
+                return QMessageBox.StandardButton.Cancel
+            storage.edit_board_memo(self.db, old, "Old", "butter", today, None)
+            storage.edit_board_memo(self.db, replacement, "New", "butter", past, None)
+            return QMessageBox.StandardButton.Yes
+
+        with patch.object(QMessageBox, "question", side_effect=confirm_then_cancel) as prompt:
+            board.clear_expired_button.click()
+        self.assertEqual(prompt.call_count, 2)
+        self.assertEqual(storage.list_removed_memos(self.db), [])
+        self.assertEqual(storage.expired_memo_ids(self.db, today), (replacement,))
+
+    def test_midnight_rechecks_consent_and_updates_visible_count(self):
+        today = date.today()
+        past = storage.create_text_memo(self.db, "Earlier", intended_on=today - timedelta(days=1))
+        current = storage.create_text_memo(self.db, "Today")
+        window = self.open_window()
+        window.navigation_buttons.button(1).click()
+        view = window.memo_view
+        board = view.board
+        with patch("mydesk.storage.date", wraps=date) as clock, patch("mydesk.memo_board.date", clock):
+            clock.today.return_value = today
+
+            def midnight(*args):
+                if clock.today.return_value != today:
+                    return QMessageBox.StandardButton.Cancel
+                clock.today.return_value = today + timedelta(days=1)
+                return QMessageBox.StandardButton.Yes
+
+            with patch.object(QMessageBox, "question", side_effect=midnight) as prompt:
+                board.clear_expired_button.click()
+            self.assertEqual(prompt.call_count, 2)
+            self.assertIn("Move 2", prompt.call_args.args[2])
+            self.assertEqual(storage.list_removed_memos(self.db), [])
+            clock.today.return_value = today
+            view.expiry_timer.timeout.emit()
+            self.assertEqual(board.clear_expired_button.text(), "Clear Expired Memos (1)")
+            clock.today.return_value += timedelta(days=1)
+            view.expiry_timer.timeout.emit()
+            self.assertEqual(board.clear_expired_button.text(), "Clear Expired Memos (2)")
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                board.clear_expired_button.click()
+            self.assertEqual({entry.memo.id for entry in view.bin.entries}, {past, current})
+
     def test_startup_and_periodic_expiry(self) -> None:
         key = storage.create_text_memo(self.db, "Expired while closed")
         storage.delete_text_memo(self.db, key)

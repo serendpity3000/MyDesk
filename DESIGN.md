@@ -73,7 +73,7 @@ The Desk reads active memos for the current local date and applies the board’s
 |   Review notes     Lab meeting       Read chapter 4            |
 |                    30 Dec 14:30                                |
 |                                                                |
-|                                                  [Create Memo] |
+|                         [Clear Expired Memos (2)] [Create Memo] |
 +----------------------------------------------------------------+
 ```
 
@@ -90,6 +90,8 @@ The editor uses Qt grapheme and line boundaries to measure text against the avai
 **Paper corner.** Hovering over a note on the Desk or board lifts its lower-right corner. Press and release inside the corner to move the saved memo to the rubbish bin. The corner has a tooltip, an accessible name and a distinct focus outline. Tab moves from the note to its corner. Space activates the focused control. The editor's Delete action uses the same removal operation after confirmation.
 
 After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal fold moves from the lower-right corner to the upper-left over 260 ms. The surface ignores repeated removal requests during the animation. A failed write leaves the note visible and starts no animation.
+
+**Clear Expired Memos.** The board footer counts active memos with an effective intended date before the current local day, across all filters. The board refreshes the count on changes and checks for local date rollover during the existing minute timer. The confirmation gives the cutoff, count and 14-day restoration period. SQLite takes a write lock and compares the exact eligible IDs and date with the confirmed set. A changed set requires renewed consent. One update sets a shared removal timestamp for the entire set. An error rolls back all changes. The board, calendar, Desk and bin refresh after commit. The selected filter stays in place.
 
 **Rubbish bin.** The upper-right bin icon opens a side panel. Close or Escape returns to the same board filter and scroll position. Removed notes disappear from the Desk, board, date filters and calendar markers. The bin shows the local expiry date and time. Restore returns the same row with its original content, color, intended date, posting date and event time.
 

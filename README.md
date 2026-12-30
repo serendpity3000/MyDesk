@@ -24,6 +24,8 @@ Open **Create Memo** to write a note for today, tomorrow or a day you select in 
 
 Click a note to edit it. Hover over the note to lift its lower-right corner and click the corner to remove it. With the note focused, press **Tab** to select the corner and **Space** to remove it. Use the upper-right **Rubbish bin** icon to restore a note within 14 days. Close the panel with **Escape** or **Close**.
 
+**Clear Expired Memos** shows how many active memos are dated before today. It covers all dates, even when the board shows only one day. Confirm to move those memos to the rubbish bin, where you can restore them for 14 days. Today’s, future, undated and already removed memos stay untouched.
+
 ## Notebooks
 
 Open a notebook from the Desk or choose **View all notebooks**. The Desk, **All** and each collection put recently opened notebooks first. Use **New collection** to group notebooks. Deleting a collection keeps its notebooks in **All**.
@@ -53,4 +55,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 138 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 143 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

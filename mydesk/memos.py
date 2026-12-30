@@ -45,6 +45,7 @@ class MemoView(QWidget):
         self.workspace = workspace or self.board
         self.overlay = None
         self.bin = RubbishBin(database_path)
+        self.board.bulk_removed.connect(self.bin.refresh)
         self.bin.restored.connect(lambda: self.board.refresh(preserve_scroll=True))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -55,6 +56,7 @@ class MemoView(QWidget):
         self._expire()
 
     def _expire(self) -> None:
+        self.board.refresh_date()
         try:
             deleted = purge_expired_memos(self.database_path)
         except StorageError as error:
