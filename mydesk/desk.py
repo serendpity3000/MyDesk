@@ -12,6 +12,7 @@ from .memo_board import board_order, tear_off
 from .notebook_covers import NotebookStack
 from .sticky import StickyNote
 from .storage import Memo, StorageError, document_folders, list_board_memos
+from .typography import ui_font
 
 
 def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5) -> None:
@@ -42,7 +43,7 @@ def _folder(painter: QPainter, count: int) -> None:
         if index == sheets - 1:
             _paper(painter, QRectF(-40, -60, 38, 21), "#b44832", 3)
             painter.setPen(QColor("#ffffff"))
-            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.setFont(ui_font(9, QFont.Weight.Bold))
             painter.drawText(QRectF(-40, -60, 38, 21), Qt.AlignmentFlag.AlignCenter, "PDF")
             painter.setPen(QPen(QColor("#b1af9f"), 2))
             painter.drawLine(-40, -30, 33, -30)
@@ -83,7 +84,7 @@ class DeskButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(222, 132)
-        self.setFont(QFont("Segoe UI", 12, QFont.Weight.DemiBold))
+        self.setFont(ui_font(12, QFont.Weight.DemiBold))
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -114,7 +115,7 @@ class DocumentFolder(DeskButton):
         super().__init__(title, lambda painter: _folder(painter, self.count))
         self.setMinimumSize(140, 96)
         self.setFixedWidth(150)
-        self.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        self.setFont(ui_font(10, QFont.Weight.DemiBold))
         self.setToolTip(f"Open {title} · {count} documents")
         suffix = f" ({count})"
         metrics = self.fontMetrics()
@@ -286,7 +287,7 @@ class Desk(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 14, 24, 20)
         heading = QLabel("MyDesk")
-        heading.setFont(QFont("Georgia", 25, QFont.Weight.Bold))
+        heading.setFont(ui_font(25, QFont.Weight.Bold))
         heading.setStyleSheet("color: #39342b;")
         layout.addWidget(heading, alignment=Qt.AlignmentFlag.AlignCenter)
         grid = QGridLayout()

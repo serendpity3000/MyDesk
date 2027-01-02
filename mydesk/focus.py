@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from .focus_timer import FocusTimer, Phase, TimerState
 from .theme import TitleLabel, WorkspaceList
+from .typography import ui_font
 
 
 TRACK_TITLE = Qt.ItemDataRole.UserRole + 1
@@ -273,10 +274,7 @@ class FocusView(QWidget):
         self.phase_label = QLabel()
         self.phase_label.setProperty("role", "heading")
         self.countdown = QLabel()
-        font = self.countdown.font()
-        font.setPointSize(56)
-        font.setBold(True)
-        self.countdown.setFont(font)
+        self.countdown.setFont(ui_font(56, QFont.Weight.Bold))
         self.primary_button = QPushButton()
         self.primary_button.setProperty("role", "primary")
         self.primary_button.clicked.connect(self.toggle_timer)

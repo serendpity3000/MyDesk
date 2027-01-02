@@ -3,10 +3,11 @@ from dataclasses import dataclass
 from html import escape
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTextBoundaryFinder, Signal, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTextCursor
+from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit, QPushButton, QWidget
 
 from .storage import Memo
+from .typography import ui_font
 
 
 PAPER = {"butter": "#ffeba3", "sage": "#cee6c4", "peach": "#ffd1b7", "sky": "#cce5f4"}
@@ -92,7 +93,7 @@ class StickyEditor(QPlainTextEdit):
         self.setAccessibleName("Memo text")
         self.legacy = False
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.setFont(QFont("Segoe UI", 13))
+        self.setFont(ui_font(13))
         self.setPlaceholderText("Write a memo")
         self.textChanged.connect(self._wrap)
 
@@ -258,7 +259,7 @@ class StickyNote(QPushButton):
         day = memo.intended_date
         when = memo.scheduled_at.strftime("%Y-%m-%d %H:%M") if memo.scheduled_at else day or "Undated"
         self.setToolTip(escape(f"{memo.body}\n{when}"))
-        self.setFont(QFont("Segoe UI", 9 if compact else 11))
+        self.setFont(ui_font(9 if compact else 11))
         self.setObjectName("stickyNote")
         self.tear_button = None
         if tear_off is not None:

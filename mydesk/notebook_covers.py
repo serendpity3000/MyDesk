@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from .storage import NotebookCover, StorageError, list_notebook_covers
+from .typography import ui_font
 
 
 NOTEBOOK_ID = Qt.ItemDataRole.UserRole
@@ -46,7 +47,7 @@ def paint_cover(painter: QPainter, rect: QRectF, title: str, color: QColor, *, s
     painter.drawLine(seam.topLeft(), seam.topRight())
     spine = book.left() + book.width() * 0.09
     painter.drawLine(QPointF(spine, book.top() + 4), QPointF(spine, book.bottom() - 4))
-    painter.setFont(QFont("Segoe UI", 9 if stacked else 10, QFont.Weight.DemiBold))
+    painter.setFont(ui_font(9 if stacked else 10, QFont.Weight.DemiBold))
     painter.setPen(_ink(color))
     text = book.adjusted(book.width() * 0.17, 2, -8, -5)
     metrics = painter.fontMetrics()

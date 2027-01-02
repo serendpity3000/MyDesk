@@ -415,3 +415,15 @@ Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary database
 | Focus | Pass | Starting a new session played the selected file. Starting the next phase from the banner issued no second play request for music already playing. Timer Resume preserved a manual music pause. Silent stopped playback. Missing files and device or format errors left the timer running. |
 | Windows layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The mode selector stayed above the countdown. Playback icons and the compact bar stayed within the available area. |
 | Regression suite | Pass | All 164 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. Separate pre-integration runs passed for DEV-008 (144 tests) and DEV-011A (162 tests with preceding patches applied). |
+
+## Global typography
+
+Windows 10 x64, PySide6 6.12.1 and PyInstaller 6.22.3. Used temporary data.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Interface and fallback | Pass | Qt resolved Nunito Sans at weights 400, 600 and 700. Checked navigation, buttons, sticky notes, covers and the countdown. Chinese, Japanese and Korean sample strings produced valid glyphs using Windows fallback fonts. |
+| Wrapping and resizing | Pass | Checked all modules at 680 × 450, 900 × 580 and 1100 × 660 at 100%, 125% and 150% scaling. Mixed-script memos and long words retained their text without horizontal overflow. |
+| Content | Pass | Compared rich notebook HTML, font and size before and after registration. PDF bytes and rendered page pixels matched. |
+| Windows bundle | Pass | Built with `MyDesk.spec` and launched from a temporary directory with a Windows-only PATH. Compared the rendered title to the source app and checked the font and license bytes. The [packaged Desk capture](build/typography-checks/packaged.png) shows mixed-script text. |
+| Regression | Pass | All 164 tests passed in the regular suite and with Nunito Sans registered in the offscreen test process. |

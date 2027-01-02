@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from .sticky import LINE_WIDTH, MAX_LINES, PAPER, PaperPeel, StickyEditor, StickyNote
 from .theme import WORKSPACE_STYLE
+from .typography import ui_font
 from .storage import (
     Memo, StorageError, clear_expired_memos, create_schedule_memo, create_text_memo, delete_schedule_memo,
     delete_text_memo, edit_board_memo, list_board_memos, list_intended_dates, list_removed_memos,
@@ -121,7 +122,7 @@ class MemoDialog(QDialog):
             QPushButton:focus, QToolButton:focus, QLineEdit:focus { border-color: #be712d; }
             QCheckBox:focus { color: #ffda8d; }
         """)
-        self.setFont(QFont("Segoe UI", 10))
+        self.setFont(ui_font(10))
         self.colors = QButtonGroup(self)
         swatches = QHBoxLayout()
         for name, color in PAPER.items():

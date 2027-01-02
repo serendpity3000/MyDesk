@@ -16,6 +16,10 @@ With a workspace-local CPython distribution, use its executable to create `.venv
 
 On first launch MyDesk creates `%LOCALAPPDATA%\MyDesk`, `mydesk.sqlite3`, and a `documents` subdirectory. Later launches use the same location. A startup dialog explains storage errors and databases that require a newer MyDesk version. For manual checks with disposable data, point `LOCALAPPDATA` to a temporary directory in a dedicated PowerShell session before launching MyDesk from that session.
 
+## Windows packaging
+
+Run `.\.venv\Scripts\python.exe -m PyInstaller MyDesk.spec` from the project directory. Distribute the complete `dist\MyDesk` folder. The build includes the Word export resources and the [Nunito Sans font](https://github.com/google/fonts/tree/main/ofl/nunitosans) with its [SIL Open Font License 1.1](mydesk/assets/fonts/OFL.txt). MyDesk loads the font locally at startup. Windows provides the Chinese, Japanese and Korean fallback fonts.
+
 ## Memos and Schedule
 
 The Desk shows up to four active notes for today. It checks the local date and event order every 30 seconds while visible. Open the memo board for past, future and undated notes.

@@ -4,8 +4,9 @@ from ctypes import wintypes
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .storage import StorageError, UpgradeRequired, default_data_directory, initialize_storage
-from .window import MainWindow
+from mydesk.storage import StorageError, UpgradeRequired, default_data_directory, initialize_storage
+from mydesk.typography import install_application_font
+from mydesk.window import MainWindow
 
 
 def _other_mydesk_window_open() -> bool:
@@ -52,6 +53,7 @@ def _confirm_upgrade() -> bool:
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("MyDesk")
+    install_application_font(app)
 
     try:
         data_directory = default_data_directory()
