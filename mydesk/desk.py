@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVB
 from .memo_board import board_order, tear_off
 from .notebook_covers import NotebookStack
 from .sticky import StickyNote
-from .storage import Memo, StorageError, list_board_memos
+from .storage import Memo, StorageError, document_count, list_board_memos
 
 
 def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5) -> None:
@@ -23,23 +23,29 @@ def _shadow(painter: QPainter, rect: QRectF, radius: int = 6) -> None:
         _paper(painter, rect.translated(2, offset), QColor(85, 44, 17, opacity), radius)
 
 
-def _folder(painter: QPainter) -> None:
+def _folder(painter: QPainter, count: int) -> None:
     painter.rotate(-5)
     folder = QRectF(-90, -43, 180, 105)
     _shadow(painter, folder, 9)
     _paper(painter, QRectF(-90, -57, 72, 36), "#b57930", 7)
     _paper(painter, folder, "#b57930", 8)
-    _paper(painter, QRectF(-51, -55, 105, 94), "#ece2d1")
-    painter.rotate(10)
-    _paper(painter, QRectF(-38, -71, 102, 109), "#fffdf6")
-    _paper(painter, QRectF(-25, -60, 39, 21), "#b44832", 3)
-    painter.setPen(QColor("#ffffff"))
-    painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-    painter.drawText(QRectF(-25, -60, 39, 21), Qt.AlignmentFlag.AlignCenter, "PDF")
-    painter.setPen(QPen(QColor("#b1af9f"), 2))
-    painter.drawLine(-25, -30, 46, -30)
-    painter.drawLine(-25, -22, 36, -22)
-    painter.rotate(-10)
+    sheets = min(count, 5)
+    for index in range(sheets):
+        painter.save()
+        painter.rotate(5 + (index - sheets + 1) * 4)
+        paper = QRectF(-51 + 7 * (index - sheets + 1), -71 + 3 * (sheets - index - 1), 104, 105)
+        _paper(painter, paper, "#fffdf6" if index == sheets - 1 else "#ede5d8", 3)
+        painter.setPen(QPen(QColor("#d1c5b6"), 1))
+        painter.drawRoundedRect(paper, 3, 3)
+        if index == sheets - 1:
+            _paper(painter, QRectF(-40, -60, 38, 21), "#b44832", 3)
+            painter.setPen(QColor("#ffffff"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(QRectF(-40, -60, 38, 21), Qt.AlignmentFlag.AlignCenter, "PDF")
+            painter.setPen(QPen(QColor("#b1af9f"), 2))
+            painter.drawLine(-40, -30, 33, -30)
+            painter.drawLine(-40, -22, 24, -22)
+        painter.restore()
     _paper(painter, QRectF(-90, -12, 180, 75), "#e8ae52", 8)
     _paper(painter, QRectF(-90, -15, 180, 72), "#f6c56e", 8)
     painter.setPen(QPen(QColor("#ffdc91"), 2))
@@ -98,6 +104,25 @@ class DeskButton(QPushButton):
         painter.setPen(QColor("#273f3c"))
         painter.drawText(QRectF(0, bounds.bottom() - caption, self.width(), caption),
                          Qt.AlignmentFlag.AlignCenter, self.text())
+
+
+class DocumentFolder(DeskButton):
+    def __init__(self, title: str, database_path: Path) -> None:
+        self.count = 0
+        self.database_path = database_path
+        self.title = title
+        super().__init__(title, lambda painter: _folder(painter, self.count))
+
+    def refresh(self) -> None:
+        try:
+            self.count = document_count(self.database_path)
+        except StorageError as error:
+            self.setText(self.title)
+            self.setToolTip(str(error))
+            return
+        self.setText(f"{self.title} ({self.count})")
+        self.setToolTip("Open document library")
+        self.update()
 
 
 class MemoCorner(QWidget):
@@ -215,10 +240,12 @@ class Desk(QWidget):
         grid.setRowStretch(1, 4)
         self.notebook_stack = NotebookStack(database_path, open_notebook)
         grid.addWidget(self.notebook_stack, 0, 1)
-        for position, (title, draw) in enumerate(zip(titles[2:], (_folder, _timer)), start=2):
-            button = DeskButton(title, draw)
-            button.clicked.connect(lambda checked=False, page=position + 1: show_page(page))
-            grid.addWidget(button, *divmod(position, 2))
+        self.document_folder = DocumentFolder(titles[2], database_path)
+        self.document_folder.clicked.connect(lambda: show_page(3))
+        grid.addWidget(self.document_folder, 1, 0)
+        timer = DeskButton(titles[3], _timer)
+        timer.clicked.connect(lambda: show_page(4))
+        grid.addWidget(timer, 1, 1)
         layout.addLayout(grid, stretch=1)
 
     def paintEvent(self, event) -> None:

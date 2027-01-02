@@ -36,6 +36,12 @@ Use the toolbar for headings, bold, italic, underline and lists. **Image** inser
 
 Choose **Export as** on a cover to export the last saved version. MyDesk asks before replacing a file. **TXT** uses UTF-8 with image placeholders. **PDF** prints formatted pages with images. **Word document (DOCX)** keeps text editable and includes inline images. Word may change line breaks, fonts, spacing, list numbering and page breaks.
 
+## Documents
+
+Click the Desk folder to open the library. Its count includes active documents. **Import PDF** copies a PDF into MyDesk. Choose **All** or a category and search by title. Right-click a cover or press **Shift+F10** on a focused cover to rename it, change its category or remove it. Removal requires confirmation and affects only the MyDesk copy. For a locked copy, close other viewers and choose **Retry removal**.
+
+Click a cover to read the PDF. Use **Previous**, **Next** or enter a page number. **−** and **+** change zoom. **Fit** shows the whole page. The back arrow returns to the same library filter and scroll position. Reopening starts on page one. Protected PDFs prompt for a password when opened.
+
 ## Focus mode
 
 Open **Focus** from the Desk. Enter study and break durations of 1–1,440 whole minutes and press **Start**. The defaults are 25 and 5 minutes. **Pause** and **Resume** preserve the remaining time. **Reset** restores the current session's full duration and unlocks both settings. **Skip Break** ends a running or paused break. **Restart Cycle** works from either phase. Both return to the full study duration and wait for **Start**.
@@ -59,4 +65,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 150 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 156 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

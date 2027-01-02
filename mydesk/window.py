@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
         if target_page is self.desk:
             self.desk.memo_corner.refresh()
             self.desk.notebook_stack.refresh()
+            self.desk.document_folder.refresh()
         if current_page is not target_page:
             if current_page is self.document_view:
                 self.document_view.close_reader()
@@ -145,5 +146,6 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.document_view.close_reader()
+        self.document_view.previews.shutdown()
         self.focus_view.shutdown()
         super().closeEvent(event)

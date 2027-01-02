@@ -347,6 +347,22 @@ Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Tests used temporary SQ
 | Windows interface | Pass | The Today filter remained selected while cleanup covered all dates. The board, calendar, Desk and bin refreshed. Verified Cancel as the default, the all-dates message and the footer at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
 | Regression suite | Pass | All 156 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 14 memo lifecycle tests. |
 
+## DEV-008 — Document folder, library and reader
+
+Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1 and schema v10. Used temporary databases, generated two-page PDFs and native Qt windows.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Desk and library | Pass | The folder opened the library and showed the active count for zero, one and multiple documents. Repeated Desk refreshes rendered no thumbnails. Verified combined search and category filters, duplicate titles, a user category named All, rename, category changes and confirmed or canceled removal. |
+| First-page covers | Pass | Checked visible-only rendering, cache reuse and loading after scrolling. The test PDF had a red first page and blue second page. A delayed result for a reused database ID left the replacement cover intact. A simulated password requirement produced a fallback cover and prompted only on explicit open. |
+| Reader and navigation | Pass | Verified explicit opening, page entry, page limits, zoom in and out, Fit and Back. Back retained search, category and scroll position. Windows file renames succeeded after leaving the reader, navigating away and closing the window. Selection alone left the reader closed. |
+| Windows locks and recovery | Pass | A held preview handle deferred confirmed removal without blocking navigation. An external lock kept the row pending until retry. The original file survived. Existing tests passed for active imports, malformed markers, unsafe paths, stale IDs and interrupted removals. |
+| Layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. Opened context menus using mouse events and Shift+F10. Verified toolbar visibility, library scrolling and full-width reading area. Corrected zoom from Fit and reran both scales. |
+| Regression suite | Pass | All 144 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 26 document tests. |
+| Native file picker and encrypted PDF | Not Run | Automated import supplied a temporary source path. Password handling used a simulated Qt PDF error. Verify the native chooser and an encrypted PDF during final Windows testing. |
+
+**Review captures** See `build/dev008-checks/screenshots` for the Desk, library and reader at 1100 × 660. The screenshots use generated study PDFs.
+
 ## DEV-009 — Focus cycle and listening modes
 
 Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1 and Qt Multimedia. Used temporary application data and the original local piano recording.

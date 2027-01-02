@@ -4,15 +4,17 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from PySide6.QtCore import QSize
-from PySide6.QtGui import QColor, QPainter, QPdfWriter
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPdfWriter
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
 
-from mydesk import document_files
+from mydesk import document_files, document_previews
 from mydesk.document_files import import_pdf, managed_path, recover_documents, retry_removal
 from mydesk.storage import (
     StorageError,
@@ -354,16 +356,31 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertTrue(self.source.is_file())
 
-    def test_window_import_navigation_filter_and_confirmed_removal(self) -> None:
+    def open_library(self):
         window = MainWindow(self.db)
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         window.show()
-        window.navigation_buttons.button(3).click()
+        window.desk.document_folder.click()
         view = window.document_view
+        self.assertIs(view.pages.currentWidget(), view.library_page)
+        return window, view
+
+    def wait_until(self, condition):
+        deadline = monotonic() + 4
+        while not condition():
+            self.assertLess(monotonic(), deadline, "Timed out waiting for document preview")
+            self.app.processEvents()
+            sleep(0.01)
+
+    def test_window_import_navigation_filter_and_confirmed_removal(self) -> None:
+        window, view = self.open_library()
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.source), "")):
             view.import_button.click()
-        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        self.assertEqual(view.library.count(), 1)
+        self.assertIsNone(view.reader.document())
+        view.library.itemClicked.emit(view.library.item(0))
+        self.assertEqual((view.page_number.value(), view.page_label.text()), (1, "of 2"))
         self.assertFalse(view.previous_button.isEnabled())
         pdf = view.reader.document()
         first = pdf.render(0, QSize(200, 250))
@@ -371,37 +388,47 @@ class DocumentTests(unittest.TestCase):
         self.assertFalse(first.isNull() or second.isNull())
         self.assertNotEqual(first, second)
         view.next_button.click()
-        self.assertEqual(view.page_label.text(), "Page 2 of 2")
+        self.assertEqual(view.page_number.value(), 2)
         self.assertFalse(view.next_button.isEnabled())
         view.previous_button.click()
-        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        self.assertEqual(view.page_number.value(), 1)
+        view.page_number.setValue(2)
+        self.assertEqual(view.reader.pageNavigator().currentPage(), 1)
+        view.zoom_in.click()
+        enlarged = view.reader.zoomFactor()
+        view.zoom_out.click()
+        self.assertLess(view.reader.zoomFactor(), enlarged)
+        view.zoom_in.click()
+        self.assertAlmostEqual(view.reader.zoomFactor(), enlarged)
+        view.fit_button.click()
+        self.assertEqual(view.reader.zoomMode(), view.reader.ZoomMode.FitInView)
+        self.assertEqual(view.page_number.value(), 2)
+        view.back_button.click()
+        self.assertIsNone(view.reader.document())
         with patch.object(QInputDialog, "getText", return_value=("Course", True)):
-            view.next_button.click()
-            view.category_button.click()
-        view.categories.setCurrentText("Course")
+            view.context_menu(list_documents(self.db)[0]).actions()[1].trigger()
+        view.categories.setCurrentRow(1)
+        self.assertEqual(view.categories.currentItem().text(), "Course")
         self.assertEqual(view.library.count(), 1)
         with patch.object(QInputDialog, "getText", return_value=("New title", True)):
-            view.rename_button.click()
-        self.assertEqual(view.title.text(), "New title")
-        self.assertEqual(view.page_label.text(), "Page 2 of 2")
+            view.context_menu(list_documents(self.db)[0]).actions()[0].trigger()
+        self.assertEqual(view.library.item(0).text(), "New title")
+        menu = view.context_menu(list_documents(self.db)[0])
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
-            view.remove_button.click()
+            menu.actions()[-1].trigger()
         self.assertEqual(view.library.count(), 1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            view.remove_button.click()
+            menu.actions()[-1].trigger()
         self.assertEqual(view.library.count(), 0)
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertTrue(self.source.is_file())
+        window.navigation_buttons.button(0).click()
+        self.assertEqual(window.desk.document_folder.count, 0)
 
     def test_queued_selection_cannot_reopen_reader_after_navigation(self) -> None:
         document = import_pdf(self.db, self.source)
         path = managed_path(self.db, document)
-        window = MainWindow(self.db)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
-        window.show()
-        window.navigation_buttons.button(3).click()
-        view = window.document_view
+        window, view = self.open_library()
         view.library.setCurrentRow(0)
         window.navigation_buttons.button(2).click()
         self.app.processEvents()
@@ -410,23 +437,178 @@ class DocumentTests(unittest.TestCase):
         window.navigation_buttons.button(3).click()
         view.library.setCurrentRow(0)
         self.app.processEvents()
-        self.assertEqual(view.page_label.text(), "Page 1 of 2")
+        self.assertIsNone(view.reader.document())
+        view.library.itemActivated.emit(view.library.item(0))
+        self.assertEqual(view.page_number.value(), 1)
         window.navigation_buttons.button(1).click()
         self.app.processEvents()
         self.assertIsNone(view.reader.document())
+        path.rename(path.with_suffix(".moved")).rename(path)
+        window.navigation_buttons.button(3).click()
+        view.library.itemClicked.emit(view.library.item(0))
+        window.close()
         path.rename(path.with_suffix(".moved")).rename(path)
 
     def test_missing_copy_keeps_readable_metadata_and_disables_navigation(self) -> None:
         document = import_pdf(self.db, self.source)
         managed_path(self.db, document).unlink()
-        window = MainWindow(self.db)
-        self.addCleanup(window.deleteLater)
-        self.addCleanup(window.close)
-        window.show()
-        window.navigation_buttons.button(3).click()
-        view = window.document_view
-        view.library.setCurrentRow(0)
+        window, view = self.open_library()
+        view.library.itemClicked.emit(view.library.item(0))
         self.app.processEvents()
         self.assertIn("missing", view.status.text())
         self.assertFalse(view.next_button.isEnabled())
         self.assertEqual(list_documents(self.db), [document])
+
+    def test_folder_search_categories_and_return_preserve_identity(self):
+        first = import_pdf(self.db, self.source)
+        second = import_pdf(self.db, self.source)
+        update_document(self.db, second, category="All")
+        for index in range(8):
+            doc = import_pdf(self.db, self.source)
+            update_document(self.db, doc, title=f"Lecture {index}", category="Course")
+        with patch("mydesk.document_previews._render") as render:
+            window, view = self.open_library()
+            window.navigation_buttons.button(0).click()
+            window.desk.document_folder.refresh()
+            self.app.processEvents()
+            render.assert_not_called()
+            self.assertEqual(window.desk.document_folder.text(), "Documents (10)")
+        window.desk.document_folder.click()
+        view.search.setText("STUDY")
+        self.assertEqual(view.library.count(), 2)
+        view.categories.setCurrentRow(1)
+        self.assertEqual(view.categories.currentItem().text(), "All (category)")
+        self.assertEqual(view.library.count(), 1)
+        self.assertEqual(view.library.item(0).data(Qt.ItemDataRole.UserRole).id, second.id)
+        view.categories.setCurrentRow(0)
+        menu = view.context_menu(first)
+        with patch.object(QInputDialog, "getText", return_value=("Renamed", True)):
+            menu.actions()[0].trigger()
+        self.assertEqual(view.library.count(), 1)
+        self.assertEqual(view.library.item(0).text(), second.title)
+        self.assertIsNone(view.reader.document())
+        view.categories.setCurrentRow(2)
+        view.search.setText("lecture")
+        window.resize(680, 450)
+        self.app.processEvents()
+        view.library.scrollToBottom()
+        scroll = view.library.verticalScrollBar().value()
+        self.assertGreater(scroll, 0)
+        view.library.itemClicked.emit(view.library.item(7))
+        view.back_button.click()
+        self.app.processEvents()
+        self.assertEqual(view.categories.currentItem().text(), "Course")
+        self.assertEqual(view.search.text(), "lecture")
+        self.assertEqual(view.library.verticalScrollBar().value(), scroll)
+
+    def test_previews_render_visible_first_pages_and_reuse_cached_images(self):
+        for index in range(18):
+            doc = import_pdf(self.db, self.source)
+            update_document(self.db, doc, title=f"Page {index:02d}")
+        window, view = self.open_library()
+        window.resize(680, 450)
+        self.wait_until(lambda: view.previews.cache and view.previews.active is None and
+                        not view.previews.timer.isActive())
+        initial = len(view.previews.cache)
+        self.assertLess(initial, view.library.count())
+        image = next(iter(view.previews.cache.values()))
+        self.assertFalse(image.isNull())
+        self.assertGreater(image.pixelColor(35, 35).red(), image.pixelColor(35, 35).blue())
+        with patch("mydesk.document_previews._render") as render:
+            view.search.setText("Page 00")
+            self.app.processEvents()
+            render.assert_not_called()
+        view.search.clear()
+        view.library.scrollToBottom()
+        self.wait_until(lambda: len(view.previews.cache) > initial and view.previews.active is None)
+        self.assertIsNone(view.reader.document())
+
+    def test_removal_during_preview_waits_for_release_and_preserves_original(self):
+        doc = import_pdf(self.db, self.source)
+        path = managed_path(self.db, doc)
+        started, release = Event(), Event()
+
+        def held_preview(database_path, document):
+            with managed_path(database_path, document).open("rb"):
+                started.set()
+                release.wait(4)
+            return QImage()
+
+        with patch("mydesk.document_previews._render", held_preview):
+            window, view = self.open_library()
+            try:
+                self.wait_until(started.is_set)
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    view.context_menu(doc).actions()[-1].trigger()
+                self.assertTrue(path.exists())
+                self.assertTrue(list_documents(self.db)[0].pending_delete)
+                self.assertEqual(view.context_menu(list_documents(self.db)[0]).actions()[0].text(), "Retry removal")
+                window.navigation_buttons.button(0).click()
+                self.assertEqual(window.desk.document_folder.count, 0)
+            finally:
+                release.set()
+            self.wait_until(lambda: not list_documents(self.db))
+            self.assertFalse(path.exists())
+            self.assertTrue(self.source.exists())
+
+    def test_late_preview_cannot_replace_cover_with_reused_id(self):
+        previous = import_pdf(self.db, self.source)
+        started, release = Event(), Event()
+        render = document_previews._render
+
+        def delayed_preview(database_path, document):
+            image = render(database_path, document)
+            if document == previous:
+                started.set()
+                release.wait(4)
+                image.fill(QColor("blue"))
+            return image
+
+        with patch("mydesk.document_previews._render", delayed_preview):
+            window, view = self.open_library()
+            try:
+                self.wait_until(started.is_set)
+                mark_document_for_removal(self.db, previous)
+                retry_removal(self.db, previous)
+                replacement = import_pdf(self.db, self.source)
+                self.assertEqual(previous.id, replacement.id)
+                view.refresh()
+            finally:
+                release.set()
+            self.wait_until(lambda: len(view.previews.cache) == 2 and view.previews.active is None)
+            key = view.library.item(0).data(document_previews.PREVIEW_KEY)
+            self.assertEqual(key[1], replacement.relative_path)
+            image = view.previews.cache[key]
+            self.assertGreater(image.pixelColor(35, 35).red(), image.pixelColor(35, 35).blue())
+            self.assertIsNone(view.reader.document())
+
+    def test_protected_cover_does_not_prompt_until_opened(self):
+        import_pdf(self.db, self.source)
+        error = document_files.PasswordRequired("Password required")
+        with (patch("mydesk.document_previews.open_pdf", side_effect=error),
+              patch.object(QInputDialog, "getText", return_value=("", False)) as prompt):
+            window, view = self.open_library()
+            self.wait_until(lambda: bool(view.previews.cache))
+            self.assertTrue(next(iter(view.previews.cache.values())).isNull())
+            prompt.assert_not_called()
+            with patch("mydesk.documents.open_pdf", side_effect=error):
+                view.library.itemClicked.emit(view.library.item(0))
+            prompt.assert_called_once()
+            self.assertIsNone(view.reader.document())
+            self.assertTrue(view.status.isVisible())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing behavior")
+    def test_locked_copy_remains_retryable_from_library(self):
+        doc = import_pdf(self.db, self.source)
+        path = managed_path(self.db, doc)
+        window, view = self.open_library()
+        with path.open("rb"), patch.object(QMessageBox, "warning") as warning:
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                view.context_menu(doc).actions()[-1].trigger()
+            warning.assert_called_once()
+            self.assertTrue(path.exists())
+            self.assertTrue(list_documents(self.db)[0].pending_delete)
+        view.context_menu(list_documents(self.db)[0]).actions()[0].trigger()
+        self.assertFalse(path.exists())
+        self.assertEqual(list_documents(self.db), [])
+        self.assertTrue(self.source.is_file())

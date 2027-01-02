@@ -749,6 +749,11 @@ def document_transaction(database_path: Path) -> Iterator[sqlite3.Connection]:
         yield connection
 
 
+def document_count(database_path: Path) -> int:
+    with _data_connection(database_path, "document") as connection:
+        return connection.execute("SELECT COUNT(*) FROM documents WHERE pending_delete = 0").fetchone()[0]
+
+
 def list_documents(database_path: Path) -> list[Document]:
     with _data_connection(database_path, "document") as connection:
         rows = connection.execute(

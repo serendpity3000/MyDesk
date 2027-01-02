@@ -54,7 +54,7 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
 |  | Document folder        |   | Desk timer                  |  |
-|  | [Documents]            |   | [Focus]                     |  |
+|  | [Documents (8)]        |   | [Focus]                     |  |
 |  +------------------------+   +-----------------------------+  |
 +----------------------------------------------------------------+
 ```
@@ -62,6 +62,8 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 Tab moves between the Desk buttons. Space opens a focused note or module. Selecting a note opens its editor directly. Selecting the surrounding area opens the board. When more than four memos match today, View all shows today’s count and opens the complete board. The Desk uses shortened previews when space is limited.
 
 The Desk reads active memos for the current local date and applies the board’s ordering before selecting the first four. While visible, it checks every 30 seconds for a date change or a shift in event priority. Returning to the Desk refreshes it immediately. A check that finds the same notes in the same order leaves their widgets in place. Rollover changes the preview only. Past, future and undated notes remain accessible through the board.
+
+The Desk folder displays the active document count and up to five paper sheets. Returning to the Desk runs one SQLite count of documents with `pending_delete = 0`. The folder opens the library without reading PDF files or rendering thumbnails.
 
 ### Memos and Schedule
 
@@ -132,18 +134,26 @@ The shelf highlights the selected cover. Cover color offers six presets and a cu
 
 ```text
 +----------------------------------------------------------------+
-| [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
-|----------------------------------------------------------------|
-| [Import PDF]             | Algorithms handout                  |
-| Category [All v]         | [Rename] [Change category] [Remove] |
-|--------------------------+-------------------------------------|
-| [Algorithms handout]     | [PDF page]                          |
-| [Course syllabus]        |                                     |
-|                          | [Previous]  Page 1 of 8  [Next]     |
+| Categories       | [Search by title]              [Import PDF] |
+| All              |                                             |
+| Computer science | [First page]   [First page]   [First page]  |
+| Mathematics      |  Algorithms     Databases      Calculus     |
+| Research         |                                             |
++----------------------------------------------------------------+
+
++----------------------------------------------------------------+
+| [←] Algorithms       [Previous] [1] of 8 [Next]  [−] [+] [Fit] |
+|                                                                |
+|                           PDF page                             |
+|                                                                |
 +----------------------------------------------------------------+
 ```
 
-Select a document to open it in place. During import, the file picker and validation messages distinguish an invalid PDF, a source read failure, and a MyDesk save failure. Prompt for a password when Qt PDF requires one and keep the supplied password in memory for that open operation. Items have one category, with Uncategorized as the default. Navigation controls stop at the first and last pages. [Qt PDF document API](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/QPdfDocument.html)
+The scrollable grid sorts documents by title and ID. Selecting a category narrows the list. All includes every record, including pending removals. Title search combines with the category filter and ignores case. Each document has one category, initially Uncategorized. Right-click or press Shift+F10 on a focused cover to rename, change category or remove it. The menu targets the selected ID and managed path. Import selects the new cover and clears the search.
+
+A single background task renders page one for a visible cover. The task opens a separate Qt PDF document, closes the file before publishing its image, and never prompts for a password. Missing, damaged or protected files use a generic cover. A memory cache holds 96 previews or enough to fill a larger viewport. Its keys include the record ID, managed path, file identity, size and modification time. A late result can only match a cover with the same key. No thumbnail files are written.
+
+Click a cover or activate it with the keyboard to open the reader. The reader starts on page one and uses the full module area. The page number field, Previous and Next navigate within the document. Zoom starts from the displayed size, and Fit restores the full-page view. The back arrow releases the PDF and returns to the library with the previous category, search and scroll position. Schema v10 stores no reading history. [Qt PDF document API](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/QPdfDocument.html)
 
 ### Focus
 
@@ -257,11 +267,11 @@ Startup recovery expects exactly one matching copy. If both names exist, the ide
 
 **Rename or categorize.** Update only SQLite. On failure, keep showing the last saved values and let the user retry the edit.
 
-**Remove.** After the user confirms, commit `pending_delete = true`. Close the viewer and release its file handle before removing the managed file. Remove the database row once the file is deleted or confirmed absent. A locked file or failed final database write leaves a pending item with a Retry removal action. Retry pending removals on startup using the recorded confirmation. The same steps work if the app was interrupted after deleting the file and before removing the row.
+**Remove.** After the user confirms, commit `pending_delete = true`. Close the viewer and release its file handle before removing the managed file. If a preview is active for the same document, defer the removal until the worker releases its handle. Pending documents receive no new previews. Remove the database row once the file is deleted or confirmed absent. A locked file or failed final database write leaves a pending item with a Retry removal action. Retry pending removals on startup using the recorded confirmation. The same steps work if the app was interrupted after deleting the file and before removing the row.
 
-**Reader lifetime.** Leaving Documents or closing the window releases the reader and its file handle. A queued selection checks that the view is visible before opening a PDF. If the stored copy is missing or unreadable, show the error and keep the record visible for review or confirmed removal. When the data directory or database is inaccessible, report the failure and avoid presenting an empty library as a successful read.
+**Reader lifetime.** Leaving Documents or closing the window releases the reader and its file handle. Only explicit activation of a visible cover opens a PDF. Passwords stay in memory for the current open operation. If the stored copy is missing or unreadable, show the error and keep the record visible for review or confirmed removal. When the data directory or database is inaccessible, report the failure and avoid presenting an empty library as a successful read.
 
-**Recovery limits.** The lock coordinates MyDesk instances using the same database. External changes between an identity check and file removal can invalidate that check. A crash before the marker is complete or after the copy is gone can leave files for manual inspection. A persistent lock or permission problem requires the user to restore access before retrying. Import runs synchronously, so a large PDF can delay the interface and other writes. Qt checks that the PDF opens and has pages. Damage confined to an individual page may only appear during rendering.
+**Recovery limits.** The lock coordinates MyDesk instances using the same database. External changes between an identity check and file removal can invalidate that check. A crash before the marker is complete or after the copy is gone can leave files for manual inspection. A persistent lock or permission problem requires the user to restore access before retrying. Import runs synchronously, so a large PDF can delay the interface and other writes. Closing MyDesk waits for an active preview to finish. A confirmed removal interrupted during shutdown remains pending for startup recovery. Qt checks that the PDF opens and has pages. Damage confined to an individual page may only appear during rendering.
 
 Verification cases cover a bad PDF, a copy or metadata write failure, canceled deletion, a Windows file lock, reopening a copy after moving the source file, and interruption after either the import rename or the pending-delete commit. The expected outcome in each case is understandable status, preservation of existing data, and a consistent result after retry or restart (`DOC-01`–`DOC-03`, `SYS-02`, `SYS-03`, `NFR-01`, `NFR-04`).
 

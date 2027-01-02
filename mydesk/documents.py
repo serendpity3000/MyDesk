@@ -1,19 +1,25 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QPointF, QSignalBlocker, Qt
+from PySide6.QtCore import QFile, QPointF, QRectF, QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor, QKeySequence, QPen, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +32,7 @@ from .document_files import (
     recover_documents,
     retry_removal,
 )
+from .document_previews import PREVIEW_KEY, DocumentPreviews
 from .storage import (
     Document,
     StorageError,
@@ -36,79 +43,162 @@ from .storage import (
 from .theme import TitleLabel, WorkspaceList
 
 
+class DocumentCover(QStyledItemDelegate):
+    def __init__(self, library, previews: DocumentPreviews) -> None:
+        super().__init__(library)
+        self.previews = previews
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(134, 174)
+
+    def paint(self, painter, option, index) -> None:
+        painter.save()
+        rect = QRectF(option.rect).adjusted(4, 4, -4, -4)
+        document = index.data(Qt.ItemDataRole.UserRole)
+        paper = rect.adjusted(12, 3, -12, -36)
+        painter.fillRect(paper.translated(2, 3), QColor("#ded7ca"))
+        painter.fillRect(paper, QColor("#ffffff"))
+        painter.setPen(QColor("#c4bdb0"))
+        painter.drawRect(paper)
+        image = self.previews.cache.get(index.data(PREVIEW_KEY))
+        if image and not image.isNull():
+            size = image.size().scaled(paper.size().toSize(), Qt.AspectRatioMode.KeepAspectRatio)
+            target = QRectF(0, 0, size.width(), size.height())
+            target.moveCenter(paper.center())
+            painter.setRenderHint(painter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(target, image)
+        else:
+            painter.setPen(QColor("#a4402c"))
+            painter.drawText(paper, Qt.AlignmentFlag.AlignCenter, "Pending" if document.pending_delete else "PDF")
+        painter.setPen(QColor("#233b39"))
+        title = option.fontMetrics.elidedText(document.title, Qt.TextElideMode.ElideRight, int(rect.width()) - 8)
+        painter.drawText(rect.adjusted(0, rect.height() - 32, 0, 0), Qt.AlignmentFlag.AlignCenter, title)
+        if option.state & (QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus):
+            painter.setPen(QPen(QColor("#994818" if option.state & QStyle.StateFlag.State_HasFocus else "#21665f"), 2))
+            painter.drawRoundedRect(rect, 5, 5)
+        painter.restore()
+
+
 class DocumentView(QWidget):
     def __init__(self, database_path: Path) -> None:
         super().__init__()
         self.database_path = database_path
         self._documents: list[Document] = []
-        self._selected: Document | None = None
         self._pdf: QPdfDocument | None = None
         self._device: QFile | None = None
 
+        self.pages = QStackedWidget()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.pages)
+        self.library_page = self._library_page()
+        self.reader_page = self._reader_page()
+        self.pages.addWidget(self.library_page)
+        self.pages.addWidget(self.reader_page)
+        self._update_pages()
+
+    def _library_page(self) -> QWidget:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setSpacing(16)
+        side = QVBoxLayout()
+        side.addWidget(QLabel("Categories"))
+        self.categories = WorkspaceList()
+        self.categories.setAccessibleName("Document categories")
+        self.categories.setFixedWidth(155)
+        self.categories.currentItemChanged.connect(self._filter)
+        side.addWidget(self.categories)
+        layout.addLayout(side)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search by title")
+        self.search.setAccessibleName("Search documents by title")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
         self.import_button = QPushButton("Import PDF")
         self.import_button.setProperty("role", "primary")
         self.import_button.clicked.connect(self._import)
-        self.categories = QComboBox()
-        self.categories.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.categories.setMinimumContentsLength(10)
-        self.categories.setAccessibleName("Category filter")
-        self.categories.currentIndexChanged.connect(self._filter)
+        header = QHBoxLayout()
+        header.addWidget(self.search, stretch=1)
+        header.addWidget(self.import_button)
+
         self.library = WorkspaceList()
         self.library.setAccessibleName("Documents")
-        self.library.currentItemChanged.connect(self._select, Qt.ConnectionType.QueuedConnection)
-        self.library.itemClicked.connect(self._retry_open)
-        sidebar = QVBoxLayout()
-        sidebar.addWidget(self.import_button)
-        sidebar.addWidget(QLabel("Category"))
-        sidebar.addWidget(self.categories)
-        sidebar.addWidget(self.library)
-
-        self.title = TitleLabel()
-        self.rename_button = QPushButton("Rename")
-        self.rename_button.clicked.connect(self._rename)
-        self.category_button = QPushButton("Change category")
-        self.category_button.clicked.connect(self._change_category)
-        self.remove_button = QPushButton("Remove")
-        self.remove_button.setProperty("role", "danger")
-        self.remove_button.clicked.connect(self._remove)
-        actions = QHBoxLayout()
-        actions.addWidget(self.rename_button)
-        actions.addWidget(self.category_button)
-        actions.addStretch()
-        actions.addWidget(self.remove_button)
-
-        self.reader = QPdfView()
-        policy = self.reader.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.reader.setSizePolicy(policy)
-        self.reader.setPageMode(QPdfView.PageMode.SinglePage)
-        self.reader.setZoomMode(QPdfView.ZoomMode.FitInView)
-        self.reader.pageNavigator().currentPageChanged.connect(self._update_pages)
-        self.previous_button = QPushButton("Previous")
-        self.previous_button.clicked.connect(lambda: self._move_page(-1))
-        self.next_button = QPushButton("Next")
-        self.next_button.clicked.connect(lambda: self._move_page(1))
-        self.page_label = QLabel()
-        navigation = QHBoxLayout()
-        navigation.addWidget(self.previous_button)
-        navigation.addWidget(self.page_label, alignment=Qt.AlignmentFlag.AlignCenter)
-        navigation.addWidget(self.next_button)
+        self.library.setViewMode(QListWidget.ViewMode.IconMode)
+        self.library.setMovement(QListWidget.Movement.Static)
+        self.library.setWrapping(True)
+        self.library.setUniformItemSizes(True)
+        self.library.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.previews = DocumentPreviews(self.library, self.database_path)
+        self._pending_removal: Document | None = None
+        self.previews.released.connect(self._finish_pending_removal)
+        self.library.setItemDelegate(DocumentCover(self.library, self.previews))
+        self.library.itemClicked.connect(self._open)
+        self.library.itemActivated.connect(self._open)
+        self.library.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.library.customContextMenuRequested.connect(self._context_menu)
+        self.menu_shortcut = QShortcut(QKeySequence("Shift+F10"), self.library)
+        self.menu_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.menu_shortcut.activated.connect(self._keyboard_menu)
         self.status = QLabel()
         self.status.setProperty("role", "status")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
+        self.status.hide()
+        self.empty = QLabel("No matching documents")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        content = QVBoxLayout()
+        content.addLayout(header)
+        content.addWidget(self.status)
+        content.addWidget(self.library, stretch=1)
+        content.addWidget(self.empty, stretch=1)
+        layout.addLayout(content, stretch=1)
+        return page
 
-        panel = QVBoxLayout()
-        panel.addWidget(self.title)
-        panel.addLayout(actions)
-        panel.addWidget(self.status)
-        panel.addWidget(self.reader, stretch=1)
-        panel.addLayout(navigation)
-        layout = QHBoxLayout(self)
-        layout.setSpacing(18)
-        layout.addLayout(sidebar, stretch=1)
-        layout.addLayout(panel, stretch=3)
-        self._display(None)
+    def _reader_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        toolbar = QHBoxLayout()
+        self.back_button = QPushButton()
+        self.back_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack))
+        self.back_button.setAccessibleName("Back to document library")
+        self.back_button.setToolTip(self.back_button.accessibleName())
+        self.back_button.clicked.connect(self.close_reader)
+        self.title = TitleLabel()
+        toolbar.addWidget(self.back_button)
+        toolbar.addWidget(self.title, stretch=1)
+        self.previous_button = QPushButton("Previous")
+        self.previous_button.clicked.connect(lambda: self._move_page(-1))
+        self.next_button = QPushButton("Next")
+        self.next_button.clicked.connect(lambda: self._move_page(1))
+        self.page_number = QSpinBox()
+        self.page_number.setAccessibleName("Page number")
+        self.page_number.setKeyboardTracking(False)
+        self.page_number.setMinimumSize(64, self.previous_button.sizeHint().height())
+        self.page_number.valueChanged.connect(self._jump)
+        self.page_label = QLabel()
+        toolbar.addWidget(self.previous_button)
+        toolbar.addWidget(self.page_number)
+        toolbar.addWidget(self.page_label)
+        toolbar.addWidget(self.next_button)
+        self.zoom_out = QPushButton("−")
+        self.zoom_in = QPushButton("+")
+        self.fit_button = QPushButton("Fit")
+        for button, label in ((self.zoom_out, "Zoom out"), (self.zoom_in, "Zoom in"),
+                              (self.fit_button, "Fit page")):
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            toolbar.addWidget(button)
+        self.zoom_out.clicked.connect(lambda: self._zoom(-1))
+        self.zoom_in.clicked.connect(lambda: self._zoom(1))
+        self.fit_button.clicked.connect(self._fit)
+        layout.addLayout(toolbar)
+        self.reader = QPdfView()
+        self.reader.setPageMode(QPdfView.PageMode.SinglePage)
+        self.reader.pageNavigator().currentPageChanged.connect(self._update_pages)
+        layout.addWidget(self.reader, stretch=1)
+        return page
 
     def recover(self) -> None:
         try:
@@ -124,73 +214,87 @@ class DocumentView(QWidget):
         except StorageError as error:
             QMessageBox.warning(self, "Could not load documents", str(error))
             return
-        category = self.categories.currentData()
-        if selected is not None and category is not None:
-            category = selected.category
+        category = self.categories.currentItem()
+        name = category.data(Qt.ItemDataRole.UserRole) if category else None
+        if selected and name is not None:
+            name = selected.category
+        if selected:
+            self.search.clear()
         with QSignalBlocker(self.categories):
             self.categories.clear()
-            self.categories.addItem("All", None)
-            for name in sorted({doc.category for doc in self._documents}, key=str.casefold):
-                self.categories.addItem(name, name)
-            self.categories.setCurrentIndex(max(0, self.categories.findData(category)))
-        self.categories.setToolTip(escape(self.categories.currentText()))
-        self._fill_library(selected or self._selected)
+            self.categories.addItem("All")
+            row = 0
+            for value in sorted({doc.category for doc in self._documents}, key=str.casefold):
+                item = QListWidgetItem("All (category)" if value == "All" else value)
+                item.setData(Qt.ItemDataRole.UserRole, value)
+                item.setToolTip(escape(value))
+                self.categories.addItem(item)
+                if name == value:
+                    row = self.categories.count() - 1
+            self.categories.setCurrentRow(row)
+        self._filter()
+        if selected:
+            for row in range(self.library.count()):
+                item = self.library.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == selected:
+                    self.library.setCurrentItem(item)
+                    self.library.scrollToItem(item)
+                    break
 
     def _filter(self) -> None:
-        self.categories.setToolTip(escape(self.categories.currentText()))
-        self._fill_library(self._selected)
-
-    def _fill_library(self, selected: Document | None) -> None:
-        category = self.categories.currentData()
-        current = None
-        with QSignalBlocker(self.library):
-            self.library.clear()
-            for document in self._documents:
-                if category is not None and document.category != category:
-                    continue
-                label = document.title
-                if document.pending_delete:
-                    label += " (removal pending)"
-                item = QListWidgetItem(label)
-                item.setToolTip(escape(label))
-                item.setData(Qt.ItemDataRole.UserRole, document)
-                self.library.addItem(item)
-                if selected and (document.id, document.relative_path) == (selected.id, selected.relative_path):
-                    self.library.setCurrentItem(item)
-                    current = document
-        self._display(current)
-
-    def _select(self) -> None:
-        # The queued signal can arrive after navigation or window close releases the reader.
-        if not self.isVisible():
-            return
-        item = self.library.currentItem()
-        self._display(item.data(Qt.ItemDataRole.UserRole) if item else None)
-
-    def _retry_open(self, item: QListWidgetItem) -> None:
-        if self._pdf is None and item.data(Qt.ItemDataRole.UserRole) == self._selected:
-            self._display(self._selected)
-
-    def _display(self, document: Document | None) -> None:
-        keep_open = (
-            self._pdf is not None and document is not None and not document.pending_delete
-            and self._selected is not None
-            and (document.id, document.relative_path) == (self._selected.id, self._selected.relative_path)
-        )
-        if not keep_open:
-            self.close_reader()
-        self._selected = document
-        active = document is not None and not document.pending_delete
-        self.rename_button.setEnabled(active)
-        self.category_button.setEnabled(active)
-        self.remove_button.setEnabled(document is not None)
-        self.remove_button.setText("Retry removal" if document and document.pending_delete else "Remove")
-        self.title.setText(document.title if document else "Select or import a PDF")
+        current = self.categories.currentItem()
+        category = current.data(Qt.ItemDataRole.UserRole) if current else None
+        query = self.search.text().strip().casefold()
         self.status.clear()
-        if document is None or keep_open:
-            return
+        self.status.hide()
+        self.library.clear()
+        for document in self._documents:
+            if category is not None and document.category != category:
+                continue
+            if query not in document.title.casefold():
+                continue
+            item = QListWidgetItem(document.title)
+            item.setData(Qt.ItemDataRole.UserRole, document)
+            item.setToolTip(escape(f"{document.title}\n{document.category}"))
+            if document.pending_delete:
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, "Removal pending")
+            self.library.addItem(item)
+        self.empty.setVisible(not self.library.count())
+        self.library.setVisible(bool(self.library.count()))
+        self.previews.schedule()
+
+    def _keyboard_menu(self) -> None:
+        item = self.library.currentItem()
+        if item:
+            self._context_menu(self.library.visualItemRect(item).center())
+
+    def _context_menu(self, point) -> None:
+        item = self.library.itemAt(point)
+        if item:
+            menu = self.context_menu(item.data(Qt.ItemDataRole.UserRole))
+            menu.exec(self.library.viewport().mapToGlobal(point))
+            menu.deleteLater()
+
+    def context_menu(self, document: Document) -> QMenu:
+        menu = QMenu(self.library)
         if document.pending_delete:
-            self.status.setText("Removal is pending. Close other PDF viewers and retry.")
+            menu.addAction("Retry removal", lambda: self._remove(document))
+        else:
+            menu.addAction("Rename", lambda: self._edit_metadata(document, "title"))
+            menu.addAction("Change category", lambda: self._edit_metadata(document, "category"))
+            menu.addSeparator()
+            menu.addAction("Remove", lambda: self._remove(document))
+        return menu
+
+    def _open(self, item: QListWidgetItem) -> None:
+        if not self.library.isVisible() or item.listWidget() is not self.library:
+            return
+        document = item.data(Qt.ItemDataRole.UserRole)
+        self.status.clear()
+        self.status.hide()
+        if document.pending_delete:
+            self.status.setText("Removal is pending. Close other PDF viewers and retry from the cover menu.")
+            self.status.show()
             return
         try:
             path = managed_path(self.database_path, document)
@@ -201,7 +305,9 @@ class DocumentView(QWidget):
                 try:
                     open_pdf(self._pdf, self._device, password)
                     self.reader.setDocument(self._pdf)
-                    self.reader.show()
+                    self.title.setText(document.title)
+                    self.pages.setCurrentWidget(self.reader_page)
+                    self._fit()
                     self.reader.pageNavigator().jump(0, QPointF())
                     self._update_pages()
                     return
@@ -210,13 +316,14 @@ class DocumentView(QWidget):
                     password = self._password(str(error))
                     if password is None:
                         self.status.setText("Select the PDF again to enter its password.")
+                        self.status.show()
                         return
         except StorageError as error:
             self.close_reader()
             self.status.setText(str(error))
+            self.status.show()
 
     def close_reader(self) -> None:
-        self.reader.hide()
         if self._pdf is not None:
             self.reader.setDocument(None)
             self._pdf.close()
@@ -224,19 +331,49 @@ class DocumentView(QWidget):
             self._pdf = None
             self._device = None
         self._update_pages()
+        if self.pages.currentWidget() is self.reader_page:
+            self.pages.setCurrentWidget(self.library_page)
+            self.library.setFocus()
 
     def _update_pages(self) -> None:
         count = self._pdf.pageCount() if self._pdf else 0
         page = self.reader.pageNavigator().currentPage()
-        self.page_label.setText(f"Page {page + 1} of {count}" if count else "")
+        with QSignalBlocker(self.page_number):
+            self.page_number.setRange(1, max(1, count))
+            self.page_number.setValue(page + 1)
+        self.page_number.setEnabled(bool(count))
+        self.page_label.setText(f"of {count}" if count else "")
         self.previous_button.setEnabled(count > 0 and page > 0)
         self.next_button.setEnabled(page + 1 < count)
 
+    def _jump(self, number: int) -> None:
+        if self._pdf and 1 <= number <= self._pdf.pageCount():
+            self.reader.pageNavigator().jump(number - 1, QPointF())
+
     def _move_page(self, step: int) -> None:
-        navigator = self.reader.pageNavigator()
-        target = navigator.currentPage() + step
-        if self._pdf and 0 <= target < self._pdf.pageCount():
-            navigator.jump(target, QPointF())
+        self._jump(self.reader.pageNavigator().currentPage() + 1 + step)
+
+    def _fit(self) -> None:
+        self.reader.setZoomMode(QPdfView.ZoomMode.FitInView)
+        self.zoom_out.setEnabled(True)
+        self.zoom_in.setEnabled(True)
+
+    def _zoom(self, step: int) -> None:
+        if not self._pdf:
+            return
+        factor = self.reader.zoomFactor()
+        if self.reader.zoomMode() == QPdfView.ZoomMode.FitInView:
+            # Fit mode does not report its effective scale through zoomFactor().
+            page = self._pdf.pagePointSize(self.reader.pageNavigator().currentPage())
+            area = self.reader.viewport().rect().marginsRemoved(self.reader.documentMargins())
+            if page.isEmpty() or area.isEmpty():
+                return
+            factor = min(area.width() / page.width(), area.height() / page.height()) * 72 / self.reader.logicalDpiY()
+        factor = max(0.05, min(4.0, factor * 1.25 ** step))
+        self.reader.setZoomMode(QPdfView.ZoomMode.Custom)
+        self.reader.setZoomFactor(factor)
+        self.zoom_out.setEnabled(factor > 0.05)
+        self.zoom_in.setEnabled(factor < 4.0)
 
     def _password(self, message: str) -> str | None:
         password, accepted = QInputDialog.getText(
@@ -264,29 +401,21 @@ class DocumentView(QWidget):
                 self.refresh(document)
                 return
 
-    def _rename(self) -> None:
-        self._edit_metadata("title", self._selected.title)
-
-    def _change_category(self) -> None:
-        self._edit_metadata("category", self._selected.category)
-
-    def _edit_metadata(self, field: str, current: str) -> None:
+    def _edit_metadata(self, document: Document, field: str) -> None:
+        current = document.title if field == "title" else document.category
         value, accepted = QInputDialog.getText(
             self, "Edit document", f"Document {field}", text=current
         )
         if not accepted:
             return
         try:
-            update_document(self.database_path, self._selected, **{field: value.strip()})
+            update_document(self.database_path, document, **{field: value.strip()})
         except (StorageError, ValueError) as error:
             QMessageBox.warning(self, "Could not update document", str(error))
             return
         self.refresh()
 
-    def _remove(self) -> None:
-        document = self._selected
-        if not document:
-            return
+    def _remove(self, document: Document) -> None:
         if not document.pending_delete:
             buttons = QMessageBox.StandardButton
             answer = QMessageBox.question(
@@ -302,6 +431,20 @@ class DocumentView(QWidget):
                 QMessageBox.warning(self, "Could not remove document", str(error))
                 return
         self.close_reader()
+        if self.previews.active and self.previews.active[:2] == (document.id, document.relative_path):
+            # The confirmed removal is already durable. Wait for the worker to close its QFile.
+            self._pending_removal = document
+            self.refresh()
+            return
+        self._finish_removal(document)
+
+    def _finish_pending_removal(self) -> None:
+        if self._pending_removal:
+            document = self._pending_removal
+            self._pending_removal = None
+            self._finish_removal(document)
+
+    def _finish_removal(self, document: Document) -> None:
         try:
             retry_removal(self.database_path, document)
         except StorageError as error:
