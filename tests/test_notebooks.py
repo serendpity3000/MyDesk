@@ -257,22 +257,22 @@ class NotebookWindowTests(unittest.TestCase):
         self.assertIs(view.pages.currentWidget(), lib)
         self.assertEqual(lib.collections.currentItem().text(), "All")
         self.assertIsNone(lib.collection_id)
-        self.assertFalse(lib.rename_button.isEnabled())
-        self.assertFalse(lib.delete_button.isEnabled())
+        self.assertIsNone(lib.sidebar.collection_menu(lib.collections.currentItem()))
+        self.assertEqual(lib.sidebar.add_button.toolTip(), "New collection")
         self.assertEqual(lib.shelf.count(), 2)
         with (
             patch.object(QInputDialog, "getText", return_value=("  ", True)),
             patch.object(QMessageBox, "warning") as warning,
         ):
-            lib.new_collection.click()
+            lib.sidebar.add_button.click()
             warning.assert_called_once()
         self.assertEqual(lib.collections.count(), 1)
         with patch.object(QInputDialog, "getText", return_value=("Study", True)):
-            lib.new_collection.click()
+            lib.sidebar.add_button.click()
         group = lib.collection_id
         self.assertEqual(lib.shelf.count(), 0)
         with patch.object(QInputDialog, "getText", return_value=("Projects", True)):
-            lib.rename_button.click()
+            lib.sidebar.collection_menu(lib.collections.currentItem()).actions()[0].trigger()
         self.assertEqual(lib.collection_id, group)
         self.assertEqual(lib.collections.currentItem().text(), "Projects")
         with patch.object(QInputDialog, "getText", return_value=("New book", True)):
@@ -282,10 +282,10 @@ class NotebookWindowTests(unittest.TestCase):
         view.back_button.click()
         self.assertEqual(lib.shelf.count(), 1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
-            lib.delete_button.click()
+            lib.sidebar.collection_menu(lib.collections.currentItem()).actions()[1].trigger()
         self.assertEqual(lib.collection_id, group)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            lib.delete_button.click()
+            lib.sidebar.collection_menu(lib.collections.currentItem()).actions()[1].trigger()
         self.assertIsNone(lib.collection_id)
         self.assertEqual(lib.shelf.count(), 3)
         self.assertEqual(list_collections(self.path), [])

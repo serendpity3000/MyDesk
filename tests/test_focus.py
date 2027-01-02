@@ -142,6 +142,77 @@ class FocusWindowTests(unittest.TestCase):
         self.assertEqual(self.view.countdown.text(), "25:00")
         self.assertEqual(self.timer.state, TimerState.READY)
 
+    def test_start_music_once_and_respect_manual_pause_on_timer_resume(self):
+        self.view.music_button.click()
+        player = self.audio.player
+        path = self.root / "music.wav"
+        path.touch()
+        with (
+            patch.object(player, "setSource") as source,
+            patch.object(player, "source", return_value=QUrl.fromLocalFile(str(path))),
+            patch.object(player, "play") as play,
+            patch.object(player, "pause") as pause,
+            patch.object(player, "playbackState") as state,
+            patch.object(QMediaDevices, "defaultAudioOutput") as output,
+        ):
+            state.return_value = QMediaPlayer.PlaybackState.StoppedState
+            output.return_value.isNull.return_value = False
+            self.audio._add_track(path, "Music")
+            self.audio.playlist.setCurrentRow(0)
+            self.assertEqual(self.audio.play_button.text(), "")
+            self.assertFalse(self.audio.play_button.icon().isNull())
+            self.assertEqual(self.audio.play_button.toolTip(), "Play")
+            play.assert_not_called()
+            self.view.primary_button.click()
+            play.assert_called_once()
+            state.return_value = QMediaPlayer.PlaybackState.PlayingState
+            player.playbackStateChanged.emit(state.return_value)
+            self.assertEqual(self.audio.play_button.toolTip(), "Pause")
+            self.now = 1500_000_000_000
+            self.view._tick()
+            self.window.navigation_buttons.button(1).click()
+            self.window.start_next_button.click()
+            self.assertEqual(self.timer.phase, Phase.BREAK)
+            play.assert_called_once()
+            source.assert_called_once()
+            self.window.navigation_buttons.button(4).click()
+            self.audio.play_button.click()
+            pause.assert_called_once()
+            state.return_value = QMediaPlayer.PlaybackState.PausedState
+            player.playbackStateChanged.emit(state.return_value)
+            self.view.primary_button.click()
+            self.view.primary_button.click()
+            self.assertEqual(self.timer.state, TimerState.RUNNING)
+            self.assertEqual(self.audio.play_button.toolTip(), "Resume")
+            play.assert_called_once()
+            self.view.restart_button.click()
+            self.view.primary_button.click()
+            self.assertEqual(play.call_count, 2)
+
+    def test_music_start_missing_track_and_silent_leave_timer_running(self):
+        self.view.music_button.click()
+        path = self.root / "gone.wav"
+        path.touch()
+        player = self.audio.player
+        with (
+            patch.object(player, "setSource"),
+            patch.object(player, "source", return_value=QUrl.fromLocalFile(str(path))),
+            patch.object(player, "play") as play,
+        ):
+            self.audio._add_track(path, "Gone")
+            self.audio.playlist.setCurrentRow(0)
+            path.unlink()
+            self.view.primary_button.click()
+            self.assertIn("Missing", self.audio.track.text())
+            self.assertTrue(self.view.refresh_timer.isActive())
+            self.view.silent_button.click()
+            self.view.restart_button.click()
+            self.view.primary_button.click()
+            self.now = 45_000_000_000
+            self.view._tick()
+            self.assertEqual(self.view.countdown.text(), "24:15")
+            play.assert_not_called()
+
     def test_audio_controls_and_navigation_are_independent_of_timer(self) -> None:
         self.view.music_button.click()
         player = self.audio.player
@@ -165,7 +236,7 @@ class FocusWindowTests(unittest.TestCase):
             play.assert_called_once()
             state.return_value = QMediaPlayer.PlaybackState.PlayingState
             player.playbackStateChanged.emit(state.return_value)
-            self.assertEqual(self.audio.play_button.text(), "Pause")
+            self.assertEqual(self.audio.play_button.accessibleName(), "Pause")
             with patch.object(player, "stop") as stop:
                 for index in (1, 2, 3, 0, 4):
                     self.window.navigation_buttons.button(index).click()
@@ -182,7 +253,7 @@ class FocusWindowTests(unittest.TestCase):
             pause.assert_called_once()
             state.return_value = QMediaPlayer.PlaybackState.PausedState
             player.playbackStateChanged.emit(state.return_value)
-            self.assertEqual(self.audio.play_button.text(), "Resume")
+            self.assertEqual(self.audio.play_button.accessibleName(), "Resume")
             self.audio.play_button.click()
             self.assertEqual(play.call_count, 2)
             self.audio.volume.setValue(60)
@@ -380,7 +451,7 @@ class FocusWindowTests(unittest.TestCase):
             self.view.music_button.click()
             player.mediaStatusChanged.emit(end)
             player.playbackStateChanged.emit(QMediaPlayer.PlaybackState.PlayingState)
-            self.assertEqual(audio.play_button.text(), "Play")
+            self.assertEqual(audio.play_button.accessibleName(), "Play")
             self.assertEqual(audio.playlist.currentRow(), 0)
             play.assert_called_once()
             audio.play_button.click()

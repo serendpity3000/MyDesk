@@ -147,7 +147,7 @@ class DocumentFolderStrip(QScrollArea):
 
     def refresh(self) -> None:
         try:
-            folders = document_folders(self.database_path)
+            folders = [group for group in document_folders(self.database_path) if group[0] != 0]
         except StorageError as error:
             self.setToolTip(str(error))
             return

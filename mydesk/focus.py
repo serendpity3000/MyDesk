@@ -68,8 +68,7 @@ class LocalAudio(QWidget):
         self.next_button = self._icon_button("Next track", QStyle.StandardPixmap.SP_MediaSkipForward)
         self.previous_button.clicked.connect(lambda: self._step(-1))
         self.next_button.clicked.connect(lambda: self._step(1))
-        self.play_button = QPushButton("Play")
-        self.play_button.setFixedWidth(86)
+        self.play_button = self._icon_button("Play", QStyle.StandardPixmap.SP_MediaPlay)
         self.play_button.setEnabled(False)
         self.play_button.clicked.connect(self._toggle_playback)
         self.repeat_button = self._icon_button("Repeat current track", QStyle.StandardPixmap.SP_BrowserReload)
@@ -137,7 +136,7 @@ class LocalAudio(QWidget):
             self._play_requested = False
             self.popup.hide()
             self.player.stop()
-            self.play_button.setText("Play")
+            self._set_play_icon("Play")
         self.setEnabled(enabled)
         self.setVisible(enabled)
         if enabled and self._row < 0 and self.playlist.count():
@@ -185,7 +184,7 @@ class LocalAudio(QWidget):
             self._message("Missing audio file. Choose another track.")
             return
         self.player.setSource(QUrl.fromLocalFile(str(path)))
-        self.play_button.setText("Play")
+        self._set_play_icon("Play")
 
     def _step(self, direction: int) -> None:
         target = self._row + direction
@@ -217,6 +216,11 @@ class LocalAudio(QWidget):
         else:
             self._play_selected()
 
+    def start_session_music(self) -> None:
+        if self._play_requested or self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            return
+        self._play_selected()
+
     def _play_selected(self) -> None:
         if not self.isEnabled() or not self.play_button.isEnabled():
             return
@@ -237,11 +241,17 @@ class LocalAudio(QWidget):
     def _playback_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         if not self.isEnabled() or (state == QMediaPlayer.PlaybackState.PlayingState and not self._play_requested):
             return
-        self.play_button.setText({
+        self._set_play_icon({
             QMediaPlayer.PlaybackState.StoppedState: "Play",
             QMediaPlayer.PlaybackState.PlayingState: "Pause",
             QMediaPlayer.PlaybackState.PausedState: "Resume",
         }[state])
+
+    def _set_play_icon(self, label: str) -> None:
+        icon = QStyle.StandardPixmap.SP_MediaPause if label == "Pause" else QStyle.StandardPixmap.SP_MediaPlay
+        self.play_button.setIcon(self.style().standardIcon(icon))
+        self.play_button.setAccessibleName(label)
+        self.play_button.setToolTip(label)
 
     def _audio_error(self, error: QMediaPlayer.Error, message: str) -> None:
         if self.isEnabled():
@@ -321,12 +331,12 @@ class FocusView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 8, 16, 8)
         layout.addStretch()
+        layout.addLayout(mode_row)
         layout.addWidget(self.phase_label, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.countdown, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addLayout(controls)
         layout.addLayout(settings)
         layout.addWidget(self.validation, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addLayout(mode_row)
         self.audio.setFixedWidth(520)
         layout.addWidget(self.audio, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch()
@@ -360,10 +370,13 @@ class FocusView(QWidget):
             return
         if not self.primary_button.isEnabled():
             return
+        new_session = self.timer.state in (TimerState.READY, TimerState.COMPLETE)
         self.clear_notification.emit()
         self.timer.start()
         self.refresh_timer.start()
         self._display()
+        if new_session and self.music_button.isChecked():
+            self.audio.start_session_music()
 
     def _reset(self) -> None:
         # A delayed refresh may leave an expired session marked as running.

@@ -379,7 +379,7 @@ class DocumentTests(unittest.TestCase):
     def test_collection_management_keeps_documents_and_files(self):
         window, view = self.open_library()
         with patch.object(QInputDialog, "getText", return_value=("  Course  ", True)):
-            view.new_collection_button.click()
+            view.sidebar.add_button.click()
         group = view.collection_key
         self.assertGreater(group, 0)
         self.assertEqual(window.desk.folder_strip.folders[group].count, 0)
@@ -390,27 +390,28 @@ class DocumentTests(unittest.TestCase):
         path = managed_path(self.db, doc)
         original = path.read_bytes()
         with patch.object(QInputDialog, "getText", return_value=("Science", True)):
-            view.rename_collection_button.click()
+            view.sidebar.collection_menu(view.categories.currentItem()).actions()[0].trigger()
         self.assertEqual(view.collection_key, group)
         self.assertEqual(view.categories.currentItem().text(), "Science")
         self.assertEqual(window.desk.folder_strip.folders[group].count, 1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
-            view.delete_collection_button.click()
+            view.sidebar.collection_menu(view.categories.currentItem()).actions()[1].trigger()
         self.assertEqual(list_documents(self.db)[0].collection_id, group)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            view.delete_collection_button.click()
+            view.sidebar.collection_menu(view.categories.currentItem()).actions()[1].trigger()
         self.assertIsNone(view.collection_key)
         self.assertEqual(view.library.count(), 1)
-        self.assertFalse(view.delete_collection_button.isEnabled())
+        self.assertIsNone(view.sidebar.collection_menu(view.categories.currentItem()))
         self.assertNotIn(group, window.desk.folder_strip.folders)
-        self.assertEqual(window.desk.folder_strip.folders[0].count, 1)
+        self.assertNotIn(0, window.desk.folder_strip.folders)
+        self.assertEqual(window.desk.folder_strip.folders[None].count, 1)
         self.assertEqual(path.read_bytes(), original)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertIsNone(list_documents(initialize_storage(self.db.parent))[0].collection_id)
         view.categories.setCurrentRow(1)
         self.assertEqual(view.categories.currentItem().text(), "Unfiled")
         self.assertEqual(view.library.count(), 1)
-        self.assertFalse(view.rename_collection_button.isEnabled())
+        self.assertIsNone(view.sidebar.collection_menu(view.categories.currentItem()))
 
     def test_collection_validation_and_stale_moves(self):
         group = create_document_collection(self.db, "Course")
@@ -456,9 +457,11 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(view.library.count(), 0)
         window.navigation_buttons.button(0).click()
         self.assertEqual(strip.folders[groups[-1]].count, 0)
-        strip.folders[0].click()
+        self.assertNotIn(0, strip.folders)
+        strip.folders[None].click()
         self.assertEqual(view.library.count(), 1)
-        self.assertEqual(view.collection_key, 0)
+        self.assertIsNone(view.collection_key)
+        self.assertEqual(view.library.item(0).data(Qt.ItemDataRole.UserRole).id, doc.id)
         self.assertEqual(document_folders(initialize_storage(self.db.parent)), document_folders(self.db))
 
     def test_window_import_navigation_filter_and_confirmed_removal(self) -> None:
@@ -494,7 +497,7 @@ class DocumentTests(unittest.TestCase):
         view.back_button.click()
         self.assertIsNone(view.reader.document())
         with patch.object(QInputDialog, "getText", return_value=("Course", True)):
-            view.new_collection_button.click()
+            view.sidebar.add_button.click()
         view.categories.setCurrentRow(0)
         view.context_menu(list_documents(self.db)[0]).actions()[1].menu().actions()[1].trigger()
         view.categories.setCurrentRow(2)

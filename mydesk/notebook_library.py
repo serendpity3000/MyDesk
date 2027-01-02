@@ -17,7 +17,7 @@ from .storage import (
     DEFAULT_COVER_COLOR, delete_notebook, list_notebook_covers, load_notebook_page, move_notebook,
     rename_collection, rename_notebook, set_notebook_color,
 )
-from .theme import TitleLabel, WorkspaceList
+from .theme import CollectionSidebar, TitleLabel, WorkspaceList
 
 
 PRESET_COLORS = {
@@ -49,31 +49,13 @@ class NotebookLibrary(QWidget):
         self.database_path = database_path
         self.covers: list[NotebookCover] = []
         self.groups: list[tuple[int, str]] = []
-        self.collections = WorkspaceList()
-        self.collections.setAccessibleName("Collections")
+        self.sidebar = CollectionSidebar("notebooks")
+        self.sidebar.setFixedWidth(192)
+        self.collections = self.sidebar.items
         self.collections.currentItemChanged.connect(self._filter)
-        self.new_collection = QPushButton("New collection")
-        self.new_collection.clicked.connect(self._create_collection)
-        self.rename_button = QPushButton("Rename")
-        self.rename_button.clicked.connect(self._rename_collection)
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.setProperty("role", "danger")
-        self.delete_button.clicked.connect(self._delete_collection)
-
-        sidebar = QWidget()
-        sidebar.setFixedWidth(192)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(0, 0, 0, 0)
-        heading = QLabel("Collections")
-        heading.setProperty("role", "heading")
-        side.addWidget(heading)
-        side.addWidget(self.collections)
-        side.addWidget(self.new_collection)
-        actions = QHBoxLayout()
-        actions.setSpacing(4)
-        actions.addWidget(self.rename_button)
-        actions.addWidget(self.delete_button)
-        side.addLayout(actions)
+        self.sidebar.create_requested.connect(self._create_collection)
+        self.sidebar.rename_requested.connect(self._rename_collection)
+        self.sidebar.delete_requested.connect(self._delete_collection)
 
         self.title = TitleLabel()
         self.new_button = QPushButton("New notebook")
@@ -110,7 +92,7 @@ class NotebookLibrary(QWidget):
         content.addWidget(self.empty, stretch=1)
         layout = QHBoxLayout(self)
         layout.setSpacing(18)
-        layout.addWidget(sidebar)
+        layout.addWidget(self.sidebar)
         layout.addLayout(content, stretch=1)
 
     @property
@@ -141,8 +123,6 @@ class NotebookLibrary(QWidget):
 
     def _filter(self) -> None:
         key = self.collection_id
-        self.rename_button.setEnabled(key is not None)
-        self.delete_button.setEnabled(key is not None)
         self.shelf.clear()
         for cover in self.covers:
             if key is None or cover.collection_id == key:
@@ -310,10 +290,7 @@ class NotebookLibrary(QWidget):
     def _open(self, item: QListWidgetItem) -> None:
         self.opened.emit(item.data(NOTEBOOK_ID))
 
-    def _create_collection(self) -> None:
-        name, accepted = QInputDialog.getText(self, "New collection", "Collection name")
-        if not accepted:
-            return
+    def _create_collection(self, name: str) -> None:
         try:
             key = create_collection(self.database_path, name)
         except (StorageError, ValueError) as error:
@@ -321,15 +298,7 @@ class NotebookLibrary(QWidget):
             return
         self.refresh(key)
 
-    def _rename_collection(self) -> None:
-        key = self.collection_id
-        if key is None:
-            return
-        name, accepted = QInputDialog.getText(
-            self, "Rename collection", "Collection name", text=self.collections.currentItem().text()
-        )
-        if not accepted:
-            return
+    def _rename_collection(self, key: int, name: str) -> None:
         try:
             rename_collection(self.database_path, key, name)
         except (StorageError, ValueError) as error:
@@ -337,17 +306,7 @@ class NotebookLibrary(QWidget):
             return
         self.refresh(key)
 
-    def _delete_collection(self) -> None:
-        key = self.collection_id
-        if key is None:
-            return
-        name = self.collections.currentItem().text()
-        buttons = QMessageBox.StandardButton
-        if QMessageBox.question(
-            self, "Delete collection", f'Delete "{name}"? Its notebooks will remain in All.',
-            buttons.Yes | buttons.Cancel, buttons.Cancel,
-        ) != buttons.Yes:
-            return
+    def _delete_collection(self, key: int) -> None:
         try:
             delete_collection(self.database_path, key)
         except StorageError as error:

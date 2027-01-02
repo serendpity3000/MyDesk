@@ -45,7 +45,7 @@ from .storage import (
     mark_document_for_removal,
     update_document,
 )
-from .theme import TitleLabel, WorkspaceList
+from .theme import CollectionSidebar, TitleLabel, WorkspaceList
 
 
 class DocumentCover(QStyledItemDelegate):
@@ -109,24 +109,14 @@ class DocumentView(QWidget):
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setSpacing(16)
-        side = QVBoxLayout()
-        side.addWidget(QLabel("Collections"))
-        self.categories = WorkspaceList()
-        self.categories.setAccessibleName("Document collections")
-        self.categories.setFixedWidth(155)
+        self.sidebar = CollectionSidebar("documents")
+        self.sidebar.setFixedWidth(155)
+        self.categories = self.sidebar.items
         self.categories.currentItemChanged.connect(self._filter)
-        side.addWidget(self.categories)
-        self.new_collection_button = QPushButton("New collection")
-        self.new_collection_button.clicked.connect(self._change_collection)
-        self.rename_collection_button = QPushButton("Rename")
-        self.rename_collection_button.clicked.connect(lambda: self._change_collection(rename=True))
-        self.delete_collection_button = QPushButton("Delete")
-        self.delete_collection_button.setProperty("role", "danger")
-        self.delete_collection_button.clicked.connect(self._delete_collection)
-        side.addWidget(self.new_collection_button)
-        side.addWidget(self.rename_collection_button)
-        side.addWidget(self.delete_collection_button)
-        layout.addLayout(side)
+        self.sidebar.create_requested.connect(self._create_collection)
+        self.sidebar.rename_requested.connect(self._rename_collection)
+        self.sidebar.delete_requested.connect(self._delete_collection)
+        layout.addWidget(self.sidebar)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search by title")
@@ -270,42 +260,31 @@ class DocumentView(QWidget):
                     break
         self.folders_changed.emit()
 
-    def _change_collection(self, *, rename: bool = False) -> None:
-        key = self.collection_key
-        title = "Rename collection" if rename else "New collection"
-        current = self.categories.currentItem().text() if rename else ""
-        name, accepted = QInputDialog.getText(self, title, "Collection name", text=current)
-        if not accepted:
-            return
+    def _create_collection(self, name: str) -> None:
         try:
-            if rename:
-                rename_document_collection(self.database_path, key, name)
-            else:
-                key = create_document_collection(self.database_path, name)
+            key = create_document_collection(self.database_path, name)
         except (StorageError, ValueError) as error:
-            QMessageBox.warning(self, title, str(error))
+            QMessageBox.warning(self, "Could not create collection", str(error))
             return
         self.refresh()
         self.open_collection(key)
 
-    def _delete_collection(self) -> None:
-        key = self.collection_key
-        if not key:
+    def _rename_collection(self, key: int, name: str) -> None:
+        try:
+            rename_document_collection(self.database_path, key, name)
+        except (StorageError, ValueError) as error:
+            QMessageBox.warning(self, "Could not rename collection", str(error))
             return
-        name = self.categories.currentItem().text()
-        buttons = QMessageBox.StandardButton
-        if QMessageBox.question(
-            self, "Delete collection", f'Delete "{name}"? Its documents will remain in All and Unfiled.',
-            buttons.Yes | buttons.Cancel, buttons.Cancel,
-        ) != buttons.Yes:
-            return
+        self.refresh()
+        self.open_collection(key)
+
+    def _delete_collection(self, key: int) -> None:
         try:
             delete_document_collection(self.database_path, key)
         except StorageError as error:
             QMessageBox.warning(self, "Could not delete collection", str(error))
             return
         self.refresh()
-        self.open_collection(None)
 
     def _move(self, document: Document, key: int | None) -> None:
         try:
@@ -317,8 +296,6 @@ class DocumentView(QWidget):
 
     def _filter(self) -> None:
         key = self.collection_key
-        self.rename_collection_button.setEnabled(bool(key))
-        self.delete_collection_button.setEnabled(bool(key))
         query = self.search.text().strip().casefold()
         self.status.clear()
         self.status.hide()

@@ -28,7 +28,7 @@ Click a note to edit it. Hover over the note to lift its lower-right corner and 
 
 ## Notebooks
 
-Open a notebook from the Desk or choose **View all notebooks**. The Desk, **All** and each collection put recently opened notebooks first. Use **New collection** to group notebooks. Deleting a collection keeps its notebooks in **All**.
+Open a notebook from the Desk or choose **View all notebooks**. The Desk, **All** and each collection put recently opened notebooks first. In both libraries, use **+** beside Collections to create a collection. Right-click a named collection or focus it and press **Shift+F10** to rename or delete it. Confirmed deletion keeps its contents in **All**.
 
 Right-click a cover or press **Shift+F10** on a focused cover to change its color, rename it, move it, export it or delete it. Choose **No collection** to clear its assignment. In the editor, the sidebar icon toggles the notebook list. The back arrow returns to the previous filter and scroll position. Save your edits before exporting.
 
@@ -38,9 +38,9 @@ Choose **Export as** on a cover to export the last saved version. MyDesk asks be
 
 ## Documents
 
-Scroll horizontally through the Desk folders and click one to open its collection. **All** shows the entire library. **Unfiled** shows documents without a collection. Folder counts exclude pending removals.
+Scroll horizontally through the Desk folders and click one to open its collection. **All** shows the entire library. **Unfiled** is a library filter for documents without a collection. Those documents are included in the All folder. Folder counts exclude pending removals.
 
-Use **New collection**, **Rename** and **Delete** in the sidebar. Deleting a collection requires confirmation and leaves its documents in All and Unfiled. **Import PDF** copies a PDF into MyDesk and assigns it to the selected named collection. Search by title within any collection.
+**Import PDF** copies a PDF into MyDesk and assigns it to the selected named collection. Search by title within any collection.
 
 Right-click a cover or press **Shift+F10** on a focused cover. Select **Move to collection** and choose a destination or **No collection**. You can also rename the document or remove the MyDesk copy after confirmation. For a locked copy, close other viewers and choose **Retry removal**.
 
@@ -54,7 +54,7 @@ The countdown continues while you use other modules. When a session ends, the ba
 
 **Silent** is the default. Select **Music** and click the playlist icon to the right of the volume slider. Use **Add tracks** to select one or more local audio files. Select a numbered entry and press **Play**, or double-click it. Hover over an entry to see its full path.
 
-**Previous** and **Next** switch tracks. **Repeat** loops the current track by default. Turn it off to play through the list once. Switching to Silent stops playback and hides the player. Returning to Music keeps your selection and volume and waits for **Play**. The timer continues in either mode.
+**Previous** and **Next** switch tracks. **Repeat** loops the current track by default. Turn it off to play through the list once. Switching to Silent stops playback and hides the player. Returning to Music keeps the selection and volume. Starting a new study or break session plays the selected track unless music is already playing. Resuming a paused timer respects a manual music pause. Use the playback icon to start or pause music independently. The timer continues in either mode, even if audio fails.
 
 The playlist lasts until you close MyDesk. In local development, **Piano · Aria** appears when `.local-data/piano-aria.mp3` is available. Keep that private recording and `piano_music_track.zip` outside distributable builds. The packaged app starts with an empty playlist.
 
@@ -69,4 +69,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 162 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 164 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

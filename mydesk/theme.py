@@ -2,9 +2,12 @@
 
 from html import escape
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QLabel, QListWidget, QSizePolicy
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 
 class WorkspaceList(QListWidget):
@@ -15,6 +18,87 @@ class WorkspaceList(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
+
+
+class CollectionSidebar(QWidget):
+    """Shared collection controls. Virtual rows have no management actions."""
+
+    create_requested = Signal(str)
+    rename_requested = Signal(int, str)
+    delete_requested = Signal(int)
+
+    def __init__(self, contents: str) -> None:
+        super().__init__()
+        self.contents = contents
+        self.items = WorkspaceList()
+        self.items.setAccessibleName(f"{contents.capitalize()} collections")
+        self.items.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.items.customContextMenuRequested.connect(self._show_menu)
+        self.shortcut = QShortcut(QKeySequence("Shift+F10"), self.items)
+        self.shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self.shortcut.activated.connect(self._keyboard_menu)
+        plus = QPixmap(18, 18)
+        plus.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(plus)
+        painter.setPen(QPen(QColor("#233b39"), 2))
+        painter.drawLine(3, 9, 15, 9)
+        painter.drawLine(9, 3, 9, 15)
+        painter.end()
+        self.add_button = QPushButton(QIcon(plus), "")
+        self.add_button.setFixedSize(34, 34)
+        self.add_button.setAccessibleName("New collection")
+        self.add_button.setToolTip("New collection")
+        self.add_button.clicked.connect(self._create)
+        heading = QLabel("Collections")
+        heading.setProperty("role", "heading")
+        header = QHBoxLayout()
+        header.addWidget(heading, stretch=1)
+        header.addWidget(self.add_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(header)
+        layout.addWidget(self.items)
+
+    def _create(self) -> None:
+        name, accepted = QInputDialog.getText(self, "New collection", "Collection name")
+        if accepted:
+            self.create_requested.emit(name)
+
+    def _keyboard_menu(self) -> None:
+        item = self.items.currentItem()
+        if item:
+            self._show_menu(self.items.visualItemRect(item).center())
+
+    def _show_menu(self, point) -> None:
+        item = self.items.itemAt(point)
+        if item:
+            menu = self.collection_menu(item)
+            if menu:
+                menu.exec(self.items.viewport().mapToGlobal(point))
+                menu.deleteLater()
+
+    def collection_menu(self, item: QListWidgetItem) -> QMenu | None:
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return None
+        name = item.text()
+        menu = QMenu(self.items)
+        menu.addAction("Rename", lambda: self._rename(key, name))
+        menu.addAction("Delete", lambda: self._delete(key, name))
+        return menu
+
+    def _rename(self, key: int, name: str) -> None:
+        value, accepted = QInputDialog.getText(self, "Rename collection", "Collection name", text=name)
+        if accepted:
+            self.rename_requested.emit(key, value)
+
+    def _delete(self, key: int, name: str) -> None:
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(
+            self, "Delete collection", f'Delete "{name}"? Its {self.contents} will remain in All.',
+            buttons.Yes | buttons.Cancel, buttons.Cancel,
+        ) == buttons.Yes:
+            self.delete_requested.emit(key)
 
 
 class TitleLabel(QLabel):

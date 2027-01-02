@@ -403,3 +403,15 @@ Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary database
 | Desk and library | Pass | Verified counts for All, Unfiled, named and empty collections. Pending removals were excluded from active counts. Horizontal scrolling and keyboard activation opened the correct collection, clearing the previous search. Returning from the reader preserved the collection. |
 | Windows layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The folder strip stayed within the Desk area and keyboard focus revealed off-screen folders. Captures are in `build/dev011a-review`. |
 | Regression suite | Pass | All 162 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 57 storage and document tests. |
+
+## DEV-012 — Collection controls and Focus interaction
+
+Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and the local WAV fixture.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Collection controls | Pass | Both libraries used a 34-pixel plus button and the same Rename and Delete menu. Checked mouse context events and Shift+F10, protected virtual rows, creation, rename, canceled deletion and preservation of notebooks and managed PDFs. |
+| Desk | Pass | All included unassigned documents, with no separate Unfiled folder. The library retained its Unfiled filter. |
+| Focus | Pass | Starting a new session played the selected file. Starting the next phase from the banner issued no second play request for music already playing. Timer Resume preserved a manual music pause. Silent stopped playback. Missing files and device or format errors left the timer running. |
+| Windows layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The mode selector stayed above the countdown. Playback icons and the compact bar stayed within the available area. |
+| Regression suite | Pass | All 164 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. Separate pre-integration runs passed for DEV-008 (144 tests) and DEV-011A (162 tests with preceding patches applied). |

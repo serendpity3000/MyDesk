@@ -54,7 +54,7 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
 |  | Document folders       |   | Desk timer                  |  |
-|  | [All (8)] [Unfiled (1)]|   | [Focus]                     |  |
+|  | [All (8)] [Course (3)] |   | [Focus]                     |  |
 |  +------------------------+   +-----------------------------+  |
 +----------------------------------------------------------------+
 ```
@@ -63,7 +63,7 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 
 The Desk reads active memos for the current local date and applies the board’s ordering before selecting the first four. While visible, it checks every 30 seconds for a date change or a shift in event priority. Returning to the Desk refreshes it immediately. A check that finds the same notes in the same order leaves their widgets in place. Rollover changes the preview only. Past, future and undated notes remain accessible through the board.
 
-The Desk presents a horizontally scrollable strip of physical folders. All and Unfiled come first, followed by every named collection, including empty ones. Each folder shows its active count and up to five paper sheets. A grouped SQLite count excludes pending removals. The strip refreshes after library changes and on return to the Desk. It never opens PDFs or renders previews. Keyboard focus scrolls the selected folder into view. Activating it opens that collection and clears the previous search.
+The Desk presents a horizontally scrollable strip of physical folders. All comes first, followed by every named collection, including empty ones. Unassigned documents count toward All and appear in the library’s Unfiled filter. Each folder shows its active count and up to five paper sheets. A grouped SQLite count excludes pending removals. The strip refreshes after library changes and on return to the Desk. It never opens PDFs or renders previews. Keyboard focus scrolls the selected folder into view. Activating it opens that collection and clears the previous search.
 
 ### Memos and Schedule
 
@@ -97,19 +97,21 @@ After a successful removal, Qt paints a mouse-transparent snapshot. A diagonal f
 
 **Rubbish bin.** The upper-right bin icon opens a side panel. Close or Escape returns to the same board filter and scroll position. Removed notes disappear from the Desk, board, date filters and calendar markers. The bin shows the local expiry date and time. Restore returns the same row with its original content, color, intended date, posting date and event time.
 
+Both libraries use a shared collection sidebar. The plus icon creates a collection. Right-click or press Shift+F10 on a focused named collection to rename it or request confirmed deletion. The menu captures the collection ID when it opens. All and Unfiled are virtual views with no management menu.
+
 ### Notebooks
 
 ```text
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
 |----------------------------------------------------------------|
-| Collections       | All                              [New book] |
+| Collections   [+] | All                              [New book] |
 | All               |                                            |
 | Computer Science  | [Algorithms]  [Databases]  [Networks]      |
 | Research          | [Reading log] [Project journal]            |
 |                   |                                            |
-| [New collection]  |                                            |
-| [Rename] [Delete] |                                            |
+|                   |                                            |
+|                   |                                            |
 +----------------------------------------------------------------+
 
 +----------------------------------------------------------------+
@@ -134,12 +136,12 @@ The shelf highlights the selected cover. Cover color offers six presets and a cu
 
 ```text
 +----------------------------------------------------------------+
-| Collections      | [Search by title]              [Import PDF] |
+| Collections  [+] | [Search by title]              [Import PDF] |
 | All              |                                             |
 | Unfiled          | [First page]   [First page]   [First page]  |
 | Computer science |  Algorithms     Databases      Calculus     |
-| [New collection] |                                             |
-| [Rename] [Delete]|                                             |
+|                  |                                             |
+|                  |                                             |
 +----------------------------------------------------------------+
 
 +----------------------------------------------------------------+
@@ -164,11 +166,11 @@ Click a cover or activate it with the keyboard to open the reader. The reader st
 +----------------------------------------------------------------+
 | [Desk] [Memos and Schedule] [Notebooks] [Documents] [Focus]    |
 |----------------------------------------------------------------|
+|                       [Silent] [Music]                         |
 |                        Break session                           |
 |                            04:52                               |
 |          [Pause] [Reset] [Skip Break] [Restart Cycle]          |
 |              Study [25] min      Break [5] min                 |
-|                       [Silent] [Music]                         |
 |                                                                |
 |  Piano · Aria  [Prev] [Play] [Next] [Repeat] [Volume] [List]   |
 +----------------------------------------------------------------+
@@ -180,9 +182,9 @@ Reset restores the current phase. Skip Break appears during running and paused b
 
 The same Focus view remains active across navigation. A natural completion shows a single banner with Start break or Start study and Dismiss. Dismissing leaves the next-session action available in Focus.
 
-Silent is the default. It stops playback, closes the playlist and hides the player. Music restores the selection and volume. Play starts playback explicitly. The timer runs independently of all audio controls.
+Silent is the default. It stops playback, closes the playlist and hides the player. Music restores the selection and volume. Starting a new study or break session starts the selected track if playback is idle. The completion banner uses the same rule. Music already playing continues uninterrupted. Resuming a paused timer preserves manual audio pauses. Switching to Music mid-session waits for Play or the next session. The timer starts before playback and keeps running if audio fails.
 
-The single-row player shows the track title, Previous, Play or Pause, Next, Repeat, volume and a playlist icon. Long titles have a full-text tooltip. The playlist opens as a scrollable popup so it does not move the countdown. Add tracks accepts multiple local files. Numbered entries store their individual paths, with the full path available on hover. The playlist lasts for the current application session.
+The single-row player shows the track title, Previous, Play or Pause, Next, Repeat, volume and a playlist icon. The playback icon has a tooltip and accessible name for Play, Pause or Resume. Long titles have a full-text tooltip. The playlist opens as a scrollable popup so it does not move the countdown. Add tracks accepts multiple local files. Numbered entries store their individual paths, with the full path available on hover. The playlist lasts for the current application session.
 
 Selecting an entry loads it. Double-click or Enter plays it. Previous and Next continue playback only if the user was already playing music. Repeat loops the current track by default. With Repeat off, a natural end advances to the next track and the last track stops. The player checks the current media status and active playback request before advancing. Silent clears that request before stopping the player, so a delayed event cannot restart music. Closing MyDesk releases the media source.
 
