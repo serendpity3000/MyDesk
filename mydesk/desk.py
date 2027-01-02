@@ -2,14 +2,16 @@ from datetime import datetime
 from math import cos
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QGridLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from .memo_board import board_order, tear_off
 from .notebook_covers import NotebookStack
 from .sticky import StickyNote
-from .storage import Memo, StorageError, document_count, list_board_memos
+from .storage import Memo, StorageError, document_folders, list_board_memos
 
 
 def _paper(painter: QPainter, rect: QRectF, color: str | QColor, radius: int = 5) -> None:
@@ -107,22 +109,79 @@ class DeskButton(QPushButton):
 
 
 class DocumentFolder(DeskButton):
-    def __init__(self, title: str, database_path: Path) -> None:
-        self.count = 0
-        self.database_path = database_path
-        self.title = title
+    def __init__(self, title: str, count: int) -> None:
+        self.count = count
         super().__init__(title, lambda painter: _folder(painter, self.count))
+        self.setMinimumSize(140, 96)
+        self.setFixedWidth(150)
+        self.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        self.setToolTip(f"Open {title} · {count} documents")
+        suffix = f" ({count})"
+        metrics = self.fontMetrics()
+        self.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight,
+                                        self.width() - 10 - metrics.horizontalAdvance(suffix)) + suffix)
+        self.setAccessibleName(title + suffix)
+
+
+class DocumentFolderStrip(QScrollArea):
+    def __init__(self, database_path: Path, open_collection) -> None:
+        super().__init__()
+        self.database_path = database_path
+        self.open_collection = open_collection
+        self.folders = {}
+        self._last_folders = []
+        self.setAccessibleName("Document folders")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setStyleSheet("QScrollArea, QWidget#folderPaper { background: transparent; }")
+        surface = QWidget()
+        surface.setObjectName("folderPaper")
+        self.row = QHBoxLayout(surface)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(4)
+        self.row.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.row.addStretch()
+        self.setWidget(surface)
+        self.setMinimumSize(150, 120)
 
     def refresh(self) -> None:
         try:
-            self.count = document_count(self.database_path)
+            folders = document_folders(self.database_path)
         except StorageError as error:
-            self.setText(self.title)
             self.setToolTip(str(error))
             return
-        self.setText(f"{self.title} ({self.count})")
-        self.setToolTip("Open document library")
-        self.update()
+        self.setToolTip("")
+        if folders == self._last_folders:
+            return
+        self._last_folders = folders
+        position = self.horizontalScrollBar().value()
+        for folder in self.folders.values():
+            self.row.removeWidget(folder)
+            folder.hide()
+            folder.deleteLater()
+        self.folders.clear()
+        for key, title, count in folders:
+            folder = DocumentFolder(title, count)
+            folder.installEventFilter(self)
+            folder.clicked.connect(lambda checked=False, group=key: self.open_collection(group))
+            self.row.insertWidget(len(self.folders), folder)
+            self.folders[key] = folder
+        self.row.activate()
+        self.horizontalScrollBar().setValue(position)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.FocusIn and isinstance(watched, DocumentFolder):
+            self.ensureWidgetVisible(watched, 4, 0)
+        return super().eventFilter(watched, event)
+
+    def wheelEvent(self, event) -> None:
+        bar = self.horizontalScrollBar()
+        if event.angleDelta().y() and bar.maximum():
+            bar.setValue(bar.value() - event.angleDelta().y())
+            event.accept()
+        else:
+            super().wheelEvent(event)
 
 
 class MemoCorner(QWidget):
@@ -220,7 +279,7 @@ class MemoCorner(QWidget):
 
 class Desk(QWidget):
     def __init__(
-        self, titles: tuple[str, ...], show_page, database_path: Path, open_memos, open_notebook
+        self, titles: tuple[str, ...], show_page, database_path: Path, open_memos, open_notebook, open_collection
     ) -> None:
         super().__init__()
         self.setObjectName("desk")
@@ -240,9 +299,8 @@ class Desk(QWidget):
         grid.setRowStretch(1, 4)
         self.notebook_stack = NotebookStack(database_path, open_notebook)
         grid.addWidget(self.notebook_stack, 0, 1)
-        self.document_folder = DocumentFolder(titles[2], database_path)
-        self.document_folder.clicked.connect(lambda: show_page(3))
-        grid.addWidget(self.document_folder, 1, 0)
+        self.folder_strip = DocumentFolderStrip(database_path, open_collection)
+        grid.addWidget(self.folder_strip, 1, 0)
         timer = DeskButton(titles[3], _timer)
         timer.clicked.connect(lambda: show_page(4))
         grid.addWidget(timer, 1, 1)

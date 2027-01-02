@@ -26,7 +26,7 @@ The main window hosts four feature views. Each feature owns its UI and workflows
 | Workspace | Open each feature from the desk and keep navigation available in feature views (`SYS-01`). Show focus completion even when the user is in another view. |
 | Memos and Schedule | Manage text and scheduled memos. Read calendar markers and the selected day's entries from the same memo records (`MEM-01`–`MEM-03`). |
 | Notebooks | Show individually named notebooks, manage their titles, and save or delete their content (`NOT-01`–`NOT-05`). |
-| Documents | Own import and removal workflows, categories, and the in-app PDF reader (`DOC-01`–`DOC-03`). |
+| Documents | Own import and removal workflows, collections, first-page previews and the in-app PDF reader (`DOC-01`–`DOC-04`). |
 | Focus | Validate positive study and break durations, run the countdown, signal completion once, and let the user start the next session. Manage audio independently of the countdown (`FOC-01`–`FOC-04`). |
 | Shared storage | Serve saved records on startup, commit changes before reporting success, and give features a consistent way to handle read and write failures (`SYS-02`, `SYS-03`). |
 
@@ -53,8 +53,8 @@ The default window is 900 × 580 logical pixels, with a minimum of 680 × 450. E
 |  +------------------------+   +-----------------------------+  |
 |                                                                |
 |  +------------------------+   +-----------------------------+  |
-|  | Document folder        |   | Desk timer                  |  |
-|  | [Documents (8)]        |   | [Focus]                     |  |
+|  | Document folders       |   | Desk timer                  |  |
+|  | [All (8)] [Unfiled (1)]|   | [Focus]                     |  |
 |  +------------------------+   +-----------------------------+  |
 +----------------------------------------------------------------+
 ```
@@ -63,7 +63,7 @@ Tab moves between the Desk buttons. Space opens a focused note or module. Select
 
 The Desk reads active memos for the current local date and applies the board’s ordering before selecting the first four. While visible, it checks every 30 seconds for a date change or a shift in event priority. Returning to the Desk refreshes it immediately. A check that finds the same notes in the same order leaves their widgets in place. Rollover changes the preview only. Past, future and undated notes remain accessible through the board.
 
-The Desk folder displays the active document count and up to five paper sheets. Returning to the Desk runs one SQLite count of documents with `pending_delete = 0`. The folder opens the library without reading PDF files or rendering thumbnails.
+The Desk presents a horizontally scrollable strip of physical folders. All and Unfiled come first, followed by every named collection, including empty ones. Each folder shows its active count and up to five paper sheets. A grouped SQLite count excludes pending removals. The strip refreshes after library changes and on return to the Desk. It never opens PDFs or renders previews. Keyboard focus scrolls the selected folder into view. Activating it opens that collection and clears the previous search.
 
 ### Memos and Schedule
 
@@ -134,11 +134,12 @@ The shelf highlights the selected cover. Cover color offers six presets and a cu
 
 ```text
 +----------------------------------------------------------------+
-| Categories       | [Search by title]              [Import PDF] |
+| Collections      | [Search by title]              [Import PDF] |
 | All              |                                             |
-| Computer science | [First page]   [First page]   [First page]  |
-| Mathematics      |  Algorithms     Databases      Calculus     |
-| Research         |                                             |
+| Unfiled          | [First page]   [First page]   [First page]  |
+| Computer science |  Algorithms     Databases      Calculus     |
+| [New collection] |                                             |
+| [Rename] [Delete]|                                             |
 +----------------------------------------------------------------+
 
 +----------------------------------------------------------------+
@@ -149,11 +150,13 @@ The shelf highlights the selected cover. Cover color offers six presets and a cu
 +----------------------------------------------------------------+
 ```
 
-The scrollable grid sorts documents by title and ID. Selecting a category narrows the list. All includes every record, including pending removals. Title search combines with the category filter and ignores case. Each document has one category, initially Uncategorized. Right-click or press Shift+F10 on a focused cover to rename, change category or remove it. The menu targets the selected ID and managed path. Import selects the new cover and clears the search.
+The library sorts documents by title and ID. All is a virtual view of every record, including pending removals. Unfiled shows documents with a null collection ID. Title search combines with the selected collection. Users can create, rename and delete named collections. Names are trimmed and must be nonempty and unique. All, Unfiled and Uncategorized are reserved. Confirmed deletion clears assignments and leaves every PDF available in All and Unfiled.
+
+Right-click or press Shift+F10 on a focused cover to rename it, move it to a collection, choose No collection or remove it. Document changes match both the ID and managed path. Import assigns the selected named collection in the same transaction as the new record. Import from All or Unfiled leaves the document unfiled. The new cover is selected and the search clears.
 
 A single background task renders page one for a visible cover. The task opens a separate Qt PDF document, closes the file before publishing its image, and never prompts for a password. Missing, damaged or protected files use a generic cover. A memory cache holds 96 previews or enough to fill a larger viewport. Its keys include the record ID, managed path, file identity, size and modification time. A late result can only match a cover with the same key. No thumbnail files are written.
 
-Click a cover or activate it with the keyboard to open the reader. The reader starts on page one and uses the full module area. The page number field, Previous and Next navigate within the document. Zoom starts from the displayed size, and Fit restores the full-page view. The back arrow releases the PDF and returns to the library with the previous category, search and scroll position. Schema v10 stores no reading history. [Qt PDF document API](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/QPdfDocument.html)
+Click a cover or activate it with the keyboard to open the reader. The reader starts on page one and uses the full module area. The page number field, Previous and Next navigate within the document. Zoom starts from the displayed size, and Fit restores the full-page view. The back arrow releases the PDF and returns to the library with the previous collection, search and scroll position. Schema v11 stores no reading history. [Qt PDF document API](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/QPdfDocument.html)
 
 ### Focus
 
@@ -195,15 +198,16 @@ Use `%LOCALAPPDATA%\MyDesk` for user data so a new application bundle can use th
 | `notebooks` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `title`, `body`, `cover_color`, `content_format` as SQLite text, plus nullable `collection_id` and `last_opened_order`. The format is `plain` or `html`. Cover colors use `#RRGGBB` and default to `#48776F`. Trim titles and reject blank names. A new notebook starts with an empty body. |
 | `notebook_collections` | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `name TEXT NOT NULL COLLATE NOCASE UNIQUE`. All is a virtual filter. |
 | `notebook_images` | `notebook_id`, `image_id`, `media_type`, `data BLOB`. The notebook and image IDs form the primary key. Deleting a notebook cascades to its own image rows. |
-| `documents` | `id`, `title`, `category`, unique `relative_path`, `pending_delete` defaulting to false. Keep the display title independent of the generated filename. |
+| `document_collections` | Non-reusable `id` and unique `name`. All and Unfiled are virtual. |
+| `documents` | `id`, `title`, legacy `category`, unique `relative_path`, `pending_delete` and nullable `collection_id`. The collection ID determines current membership. |
 
 Track the database schema using SQLite's `user_version`. If the application sees a newer schema than it supports, stop before opening it for writes and explain that a newer MyDesk version is required. Confirm destructive actions in the feature UI. [SQLite schema version setting](https://www.sqlite.org/pragma.html#pragma_user_version)
 
-### Schema v10 and record identity
+### Schema v11 and record identity
 
-Fresh databases start at version 10. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
+Fresh databases start at version 11. SQLite assigns new IDs independently for memos and notebooks. Version 2 introduced non-reusable memo IDs and version 3 extends that protection to notebooks. An edit, rename, cover change or deletion targeting a removed ID reports that the item is no longer available, even if a replacement has identical content. [SQLite AUTOINCREMENT](https://www.sqlite.org/autoinc.html)
 
-For a v1–v9 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
+For a v1–v10 database, close all older MyDesk instances before starting the upgrade. Startup checks for other Qt windows titled MyDesk before and after asking the user to confirm closure. The user must also close any instances outside the current desktop session. Canceling stops the upgrade.
 
 Under a SQLite write lock, MyDesk creates one backup in the data folder with a unique `mydesk-v<version>-*.sqlite3` name. It reopens the backup, checks its integrity and version, and compares its schema and rows with the source before changing the schema.
 
@@ -217,11 +221,13 @@ Under a SQLite write lock, MyDesk creates one backup in the data folder with a u
 - **v8 to v9** creates `notebook_collections` and adds a nullable notebook foreign key with `ON DELETE SET NULL`. Existing notebooks start in All. Deleting a collection clears its members’ collection IDs and preserves their content, covers and images.
 - **v9 to v10** adds nullable `last_opened_order` to notebooks. Existing rows start with a null sequence. SQLite assigns the next sequence in one update after an open succeeds. The Desk, All and each collection sort by descending sequence and then descending ID. Unopened notebooks follow opened ones, newest ID first.
 
+- **v10 to v11** creates `document_collections` and adds a nullable foreign key with `ON DELETE SET NULL`. Uncategorized becomes Unfiled. Each distinct legacy category receives its own collection. Reserved or colliding names get a suffix, such as All (category). The original category text stays in place for verification. Document IDs, paths, pending flags and managed files are preserved.
+
 The effective date comes from the event date when present, then `intended_on`, then `posted_on`. The migration leaves the new column null for legacy rows. This lets an older timed memo appear on its event day, a posted memo on its posting day and a memo with no known date under Undated. The board and calendar use the same rule.
 
 When upgrading from v1–v3, existing memos receive the default butter paper color and a null posting date. Neither the event time nor the migration date establishes when a memo was posted. New rows receive the local date at creation. Updates preserve that date, including an unknown date. The allowed colors are butter, sage, peach, and sky.
 
-All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v10 launches skip the migration and backup.
+All steps and the version update commit in one transaction. A failure rolls back the entire upgrade. Later v11 launches skip the migration and backup.
 
 A null `removed_at` identifies an active memo. Removal sets the UTC timestamp in microseconds since the Unix epoch only if the record is active. Repeated removal cannot extend the retention period. Restore matches both ID and removal timestamp, and checks the deadline inside the write transaction. Only removed memos at least 14 × 24 hours old qualify for permanent deletion. MyDesk checks at startup and every minute while running. If it is closed at expiry, cleanup takes place at the next launch. The bin stops offering restoration at the deadline.
 
@@ -265,7 +271,7 @@ Startup recovery expects exactly one matching copy. If both names exist, the ide
 
 **Identity and file safety.** Match both the row ID and the unique generated path on every edit and removal. This protects a replacement document even if SQLite reuses an ID. Accept only `documents/<uuid>.pdf` with exactly 32 lowercase hexadecimal digits. Resolve the folder beside the database and check the actual directory entry before opening or deleting it. Reject links, junctions, other reparse points, hard links, and paths outside that folder. A refused operation leaves the file in place.
 
-**Rename or categorize.** Update only SQLite. On failure, keep showing the last saved values and let the user retry the edit.
+**Rename or move.** Update only SQLite. On failure, keep showing the last saved values and let the user retry the edit.
 
 **Remove.** After the user confirms, commit `pending_delete = true`. Close the viewer and release its file handle before removing the managed file. If a preview is active for the same document, defer the removal until the worker releases its handle. Pending documents receive no new previews. Remove the database row once the file is deleted or confirmed absent. A locked file or failed final database write leaves a pending item with a Retry removal action. Retry pending removals on startup using the recorded confirmation. The same steps work if the app was interrupted after deleting the file and before removing the row.
 

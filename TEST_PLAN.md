@@ -335,18 +335,6 @@ Windows 10 22H2 x64 (build 19045), CPython 3.14.11, SQLite 3.50.4 and pip 26.3. 
 | Regression suite | Pass | All 138 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`. |
 | Microsoft Word and clean-machine installation | Not Run | Word may reflow text, change fonts and spacing, continue list numbering and paginate differently from the editor. Verify the layout in Word and repeat the packaged checks on a clean offline Windows machine during release testing. |
 
-## DEV-010 — Bulk expired memo cleanup
-
-Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Tests used temporary SQLite databases and a controlled clock.
-
-| Check | Result | Evidence |
-| --- | --- | --- |
-| Eligibility and retention | Pass | Moved past text and scheduled memos with a shared timestamp. Excluded today's midnight event, future and undated memos. Existing bin timestamps survived. Reopened the database, restored original content and metadata, and verified purge at exactly 14 days. |
-| Confirmation and date changes | Pass | Cancel preserved all records. Changing eligible IDs while keeping the count constant required a new confirmation. Simulated midnight while the prompt was open and verified renewed consent and the updated count. |
-| Rollback | Pass | A SQLite trigger raised an error on the second row. All three eligible records remained active and the bin stayed empty. |
-| Windows interface | Pass | The Today filter remained selected while cleanup covered all dates. The board, calendar, Desk and bin refreshed. Verified Cancel as the default, the all-dates message and the footer at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
-| Regression suite | Pass | All 156 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 14 memo lifecycle tests. |
-
 ## DEV-008 — Document folder, library and reader
 
 Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1 and schema v10. Used temporary databases, generated two-page PDFs and native Qt windows.
@@ -390,3 +378,28 @@ Windows 10 22H2 x64, CPython 3.14.11, PySide6 6.12.1. Used temporary application
 | Packaged playback | Pass | The PyInstaller test executable used external WAV entries with Python network calls blocked. Verified selection, pause, resume, navigation, switching tracks and Silent. The package contained neither the private archive nor the recording or WAV fixture. Git ignored both private assets. |
 | Regression suite | Pass | All 151 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 19 Focus tests. |
 | Physical listening and clean offline Windows | Not Run | The packaged test ran on the development machine. Host network disconnection and speaker audibility remain unverified. |
+
+## DEV-010 — Bulk expired memo cleanup
+
+Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Tests used temporary SQLite databases and a controlled clock.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Eligibility and retention | Pass | Moved past text and scheduled memos with a shared timestamp. Excluded today's midnight event, future and undated memos. Existing bin timestamps survived. Reopened the database, restored original content and metadata, and verified purge at exactly 14 days. |
+| Confirmation and date changes | Pass | Cancel preserved all records. Changing eligible IDs while keeping the count constant required a new confirmation. Simulated midnight while the prompt was open and verified renewed consent and the updated count. |
+| Rollback | Pass | A SQLite trigger raised an error on the second row. All three eligible records remained active and the bin stayed empty. |
+| Windows interface | Pass | The Today filter remained selected while cleanup covered all dates. The board, calendar, Desk and bin refreshed. Verified Cancel as the default, the all-dates message and the footer at 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. |
+| Regression suite | Pass | All 156 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 14 memo lifecycle tests. |
+
+## DEV-011A — Document collections and Desk folders
+
+Windows 10 22H2 x64, CPython 3.14.11 and PySide6 6.12.1. Used temporary databases and PDF fixtures.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Schema v11 | Pass | Checked fresh initialization, upgrades from v1–v10, verified backups and repeat startup. Injected a failure after collection migration on each upgrade path and verified full rollback. Preserved document IDs, legacy category text, paths, pending flags, file bytes, notebook opening order, images and memos. |
+| Category migration | Pass | Verified distinct assignments for All, All (category), Unfiled, Class and class. Uncategorized became unfiled. SQLite foreign key checks passed. |
+| Collection operations | Pass | Verified creation, name validation, rename, import into a collection, move, unfiling and restart. Canceling deletion retained membership. Confirmed deletion preserved document records and the original and managed PDF bytes. Stale and pending document moves were rejected. |
+| Desk and library | Pass | Verified counts for All, Unfiled, named and empty collections. Pending removals were excluded from active counts. Horizontal scrolling and keyboard activation opened the correct collection, clearing the previous search. Returning from the reader preserved the collection. |
+| Windows layout | Pass | Checked 680 × 450, 900 × 580 and 1100 × 660 at 100% and 150% scaling. The folder strip stayed within the Desk area and keyboard focus revealed off-screen folders. Captures are in `build/dev011a-review`. |
+| Regression suite | Pass | All 162 tests passed with `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`, including 57 storage and document tests. |

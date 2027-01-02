@@ -11,7 +11,7 @@ from pathlib import Path
 from time import time_ns
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 DEFAULT_COVER_COLOR = "#48776F"
 RETENTION_US = 14 * 24 * 60 * 60 * 1_000_000
 MEMO_COLORS = ("butter", "sage", "peach", "sky")
@@ -53,16 +53,23 @@ NOTEBOOK_IMAGES_SCHEMA = """CREATE TABLE notebook_images (
     data BLOB NOT NULL CHECK (length(data) > 0),
     PRIMARY KEY (notebook_id, image_id)
 )"""
+DOCUMENT_COLLECTIONS_SCHEMA = """CREATE TABLE document_collections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE
+)"""
+DOCUMENT_COLLECTION_COLUMN = "collection_id INTEGER REFERENCES document_collections(id) ON DELETE SET NULL"
 SCHEMA_STATEMENTS = (
+    DOCUMENT_COLLECTIONS_SCHEMA,
     MEMOS_SCHEMA,
     COLLECTIONS_SCHEMA,
     NOTEBOOKS_SCHEMA,
-    """CREATE TABLE documents (
+    f"""CREATE TABLE documents (
         id INTEGER PRIMARY KEY,
         title TEXT NOT NULL,
         category TEXT NOT NULL DEFAULT 'Uncategorized',
         relative_path TEXT NOT NULL UNIQUE,
-        pending_delete INTEGER NOT NULL DEFAULT 0 CHECK (pending_delete IN (0, 1))
+        pending_delete INTEGER NOT NULL DEFAULT 0 CHECK (pending_delete IN (0, 1)),
+        {DOCUMENT_COLLECTION_COLUMN}
     )""",
     NOTEBOOK_IMAGES_SCHEMA,
 )
@@ -179,6 +186,27 @@ def _add_open_order(connection: sqlite3.Connection) -> None:
     connection.execute(f"ALTER TABLE notebooks ADD COLUMN {OPEN_ORDER_COLUMN}")
 
 
+def _add_document_collections(connection: sqlite3.Connection) -> None:
+    connection.execute(DOCUMENT_COLLECTIONS_SCHEMA)
+    connection.execute(f"ALTER TABLE documents ADD COLUMN {DOCUMENT_COLLECTION_COLUMN}")
+    categories = connection.execute(
+        "SELECT DISTINCT category FROM documents WHERE category <> 'Uncategorized' ORDER BY category"
+    ).fetchall()
+    used = {"all", "unfiled", "uncategorized"}
+    for (category,) in categories:
+        name = category.strip() or "Unnamed"
+        if name.casefold() in {"all", "unfiled", "uncategorized"}:
+            name += " (category)"
+        base = name
+        number = 2
+        while name.casefold() in used:
+            name = f"{base} ({number})"
+            number += 1
+        used.add(name.casefold())
+        key = connection.execute("INSERT INTO document_collections (name) VALUES (?)", (name,)).lastrowid
+        connection.execute("UPDATE documents SET collection_id = ? WHERE category = ?", (key, category))
+
+
 def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> Path:
     database_path = data_directory / "mydesk.sqlite3"
     documents_directory = data_directory / "documents"
@@ -222,7 +250,9 @@ def initialize_storage(data_directory: Path, *, allow_upgrade: bool = False) -> 
                         _add_rich_text(connection)
                     if version < 9:
                         _add_collections(connection)
-                    _add_open_order(connection)
+                    if version < 10:
+                        _add_open_order(connection)
+                    _add_document_collections(connection)
                 if version != SCHEMA_VERSION:
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     except (OSError, sqlite3.Error) as error:
@@ -739,6 +769,7 @@ class Document:
     category: str
     relative_path: str
     pending_delete: bool = False
+    collection_id: int | None = None
 
 
 @contextmanager
@@ -749,25 +780,100 @@ def document_transaction(database_path: Path) -> Iterator[sqlite3.Connection]:
         yield connection
 
 
-def document_count(database_path: Path) -> int:
+def document_folders(database_path: Path) -> list[tuple[int | None, str, int]]:
+    """All and Unfiled are virtual. Collection IDs are strictly positive."""
     with _data_connection(database_path, "document") as connection:
-        return connection.execute("SELECT COUNT(*) FROM documents WHERE pending_delete = 0").fetchone()[0]
+        counts = dict(connection.execute(
+            "SELECT collection_id, COUNT(*) FROM documents WHERE pending_delete = 0 GROUP BY collection_id"
+        ))
+        groups = connection.execute("SELECT id, name FROM document_collections ORDER BY name, id").fetchall()
+    return [
+        (None, "All", sum(counts.values())),
+        (0, "Unfiled", counts.get(None, 0)),
+        *((key, name, counts.get(key, 0)) for key, name in groups),
+    ]
+
+
+def _document_collection_name(name: str) -> str:
+    name = _collection_name(name)
+    if name.casefold() in ("unfiled", "uncategorized"):
+        raise ValueError("Use a different name. Unfiled is reserved for documents without a collection.")
+    return name
+
+
+def create_document_collection(database_path: Path, name: str) -> int:
+    with document_transaction(database_path) as connection:
+        try:
+            return connection.execute(
+                "INSERT INTO document_collections (name) VALUES (?)", (_document_collection_name(name),)
+            ).lastrowid
+        except sqlite3.IntegrityError as error:
+            raise ValueError("A collection with this name already exists.") from error
+
+
+def rename_document_collection(database_path: Path, key: int, name: str) -> None:
+    with document_transaction(database_path) as connection:
+        try:
+            result = connection.execute(
+                "UPDATE document_collections SET name = ? WHERE id = ?", (_document_collection_name(name), key)
+            )
+        except sqlite3.IntegrityError as error:
+            raise ValueError("A collection with this name already exists.") from error
+        if not result.rowcount:
+            raise StorageError("This collection is no longer available.")
+
+
+def delete_document_collection(database_path: Path, key: int) -> None:
+    with document_transaction(database_path) as connection:
+        if not connection.execute("DELETE FROM document_collections WHERE id = ?", (key,)).rowcount:
+            raise StorageError("This collection is no longer available.")
+
+
+def _collection_label(connection: sqlite3.Connection, key: int | None) -> str:
+    if key is None:
+        return "Uncategorized"
+    row = connection.execute("SELECT name FROM document_collections WHERE id = ?", (key,)).fetchone()
+    if not row:
+        raise StorageError("This collection is no longer available.")
+    return row[0]
+
+
+def move_document(database_path: Path, document: Document, collection_id: int | None) -> None:
+    with document_transaction(database_path) as connection:
+        _move_document(connection, document, collection_id)
+
+
+def _move_document(connection: sqlite3.Connection, document: Document, key: int | None) -> None:
+    _collection_label(connection, key)
+    result = connection.execute(
+        """UPDATE documents SET collection_id = ?
+           WHERE id = ? AND relative_path = ? AND pending_delete = 0""",
+        (key, document.id, document.relative_path),
+    )
+    if not result.rowcount:
+        raise StorageError("This document is no longer available. Refresh the library.")
+
+
+DOCUMENT_QUERY = """SELECT d.id, d.title, COALESCE(c.name, 'Uncategorized'), d.relative_path,
+                           d.pending_delete, d.collection_id
+                    FROM documents d LEFT JOIN document_collections c ON c.id = d.collection_id"""
 
 
 def list_documents(database_path: Path) -> list[Document]:
     with _data_connection(database_path, "document") as connection:
-        rows = connection.execute(
-            """SELECT id, title, category, relative_path, pending_delete
-               FROM documents ORDER BY title COLLATE NOCASE, id"""
-        )
+        rows = connection.execute(DOCUMENT_QUERY + " ORDER BY d.title COLLATE NOCASE, d.id")
         return [Document(*row) for row in rows]
 
 
-def add_document(connection: sqlite3.Connection, title: str, relative_path: str) -> Document:
+def add_document(
+    connection: sqlite3.Connection, title: str, relative_path: str, collection_id: int | None = None
+) -> Document:
+    name = _collection_label(connection, collection_id)
     cursor = connection.execute(
-        "INSERT INTO documents (title, relative_path) VALUES (?, ?)", (title, relative_path)
+        "INSERT INTO documents (title, relative_path, collection_id) VALUES (?, ?, ?)",
+        (title, relative_path, collection_id),
     )
-    return Document(cursor.lastrowid, title, "Uncategorized", relative_path)
+    return Document(cursor.lastrowid, title, name, relative_path, collection_id=collection_id)
 
 
 def update_document(
@@ -778,10 +884,22 @@ def update_document(
     if category is not None and not category.strip():
         raise ValueError("Enter a category, or use Uncategorized.")
     with document_transaction(database_path) as connection:
+        if category is not None:
+            # Keep the existing category API for callers using a name.
+            name = category.strip()
+            key = None
+            if name != "Uncategorized":
+                if name.casefold() in ("all", "unfiled", "uncategorized"):
+                    name += " (category)"
+                connection.execute("INSERT OR IGNORE INTO document_collections (name) VALUES (?)", (name,))
+                key = connection.execute(
+                    "SELECT id FROM document_collections WHERE name = ?", (name,)
+                ).fetchone()[0]
+            _move_document(connection, document, key)
         updated = connection.execute(
-            """UPDATE documents SET title = COALESCE(?, title), category = COALESCE(?, category)
+            """UPDATE documents SET title = COALESCE(?, title)
                WHERE id = ? AND relative_path = ? AND pending_delete = 0""",
-            (title, category, document.id, document.relative_path),
+            (title, document.id, document.relative_path),
         )
         if not updated.rowcount:
             raise StorageError("This document is no longer available. Refresh the library.")

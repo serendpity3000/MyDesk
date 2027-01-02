@@ -38,7 +38,11 @@ Choose **Export as** on a cover to export the last saved version. MyDesk asks be
 
 ## Documents
 
-Click the Desk folder to open the library. Its count includes active documents. **Import PDF** copies a PDF into MyDesk. Choose **All** or a category and search by title. Right-click a cover or press **Shift+F10** on a focused cover to rename it, change its category or remove it. Removal requires confirmation and affects only the MyDesk copy. For a locked copy, close other viewers and choose **Retry removal**.
+Scroll horizontally through the Desk folders and click one to open its collection. **All** shows the entire library. **Unfiled** shows documents without a collection. Folder counts exclude pending removals.
+
+Use **New collection**, **Rename** and **Delete** in the sidebar. Deleting a collection requires confirmation and leaves its documents in All and Unfiled. **Import PDF** copies a PDF into MyDesk and assigns it to the selected named collection. Search by title within any collection.
+
+Right-click a cover or press **Shift+F10** on a focused cover. Select **Move to collection** and choose a destination or **No collection**. You can also rename the document or remove the MyDesk copy after confirmation. For a locked copy, close other viewers and choose **Retry removal**.
 
 Click a cover to read the PDF. Use **Previous**, **Next** or enter a page number. **−** and **+** change zoom. **Fit** shows the whole page. The back arrow returns to the same library filter and scroll position. Reopening starts on page one. Protected PDFs prompt for a password when opened.
 
@@ -65,4 +69,4 @@ Each database test creates its own temporary data directory. The tests cover ini
 
 ## Windows verification
 
-All 156 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).
+All 162 automated tests passed on Windows 10 22H2 x64. A PyInstaller test executable exported all three formats. Include `--collect-data docx` in Windows builds to package the Word template and XML resources. Windows checks confirmed that Focus continued across navigation, displayed a single completion notice per session, and played, paused, resumed, and repeated a local WAV test fixture. Qt reported volume changes. Listening checks and clean offline packaging verification remain open. See the [test plan and results](TEST_PLAN.md).

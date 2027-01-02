@@ -18,6 +18,9 @@ from mydesk import document_files, document_previews
 from mydesk.document_files import import_pdf, managed_path, recover_documents, retry_removal
 from mydesk.storage import (
     StorageError,
+    create_document_collection,
+    document_folders,
+    move_document,
     initialize_storage,
     list_documents,
     mark_document_for_removal,
@@ -113,14 +116,14 @@ class DocumentTests(unittest.TestCase):
     def test_recovery_cannot_interfere_with_an_active_import(self) -> None:
         insert = document_files.add_document
 
-        def check_while_locked(connection, title, relative_path):
+        def check_while_locked(connection, title, relative_path, collection_id):
             path = self.db.parent / relative_path
             self.assertTrue(path.is_file())
             with self.assertRaises(StorageError):
                 recover_documents(self.db)
             self.assertTrue(path.is_file())
             self.assertEqual(len(list(self.folder.glob("*.import"))), 1)
-            return insert(connection, title, relative_path)
+            return insert(connection, title, relative_path, collection_id)
 
         with patch("mydesk.document_files.add_document", side_effect=check_while_locked):
             document = import_pdf(self.db, self.source)
@@ -361,7 +364,7 @@ class DocumentTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         window.show()
-        window.desk.document_folder.click()
+        window.desk.folder_strip.folders[None].click()
         view = window.document_view
         self.assertIs(view.pages.currentWidget(), view.library_page)
         return window, view
@@ -372,6 +375,91 @@ class DocumentTests(unittest.TestCase):
             self.assertLess(monotonic(), deadline, "Timed out waiting for document preview")
             self.app.processEvents()
             sleep(0.01)
+
+    def test_collection_management_keeps_documents_and_files(self):
+        window, view = self.open_library()
+        with patch.object(QInputDialog, "getText", return_value=("  Course  ", True)):
+            view.new_collection_button.click()
+        group = view.collection_key
+        self.assertGreater(group, 0)
+        self.assertEqual(window.desk.folder_strip.folders[group].count, 0)
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.source), "")):
+            view.import_button.click()
+        doc, = list_documents(self.db)
+        self.assertEqual(doc.collection_id, group)
+        path = managed_path(self.db, doc)
+        original = path.read_bytes()
+        with patch.object(QInputDialog, "getText", return_value=("Science", True)):
+            view.rename_collection_button.click()
+        self.assertEqual(view.collection_key, group)
+        self.assertEqual(view.categories.currentItem().text(), "Science")
+        self.assertEqual(window.desk.folder_strip.folders[group].count, 1)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            view.delete_collection_button.click()
+        self.assertEqual(list_documents(self.db)[0].collection_id, group)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            view.delete_collection_button.click()
+        self.assertIsNone(view.collection_key)
+        self.assertEqual(view.library.count(), 1)
+        self.assertFalse(view.delete_collection_button.isEnabled())
+        self.assertNotIn(group, window.desk.folder_strip.folders)
+        self.assertEqual(window.desk.folder_strip.folders[0].count, 1)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertIsNone(list_documents(initialize_storage(self.db.parent))[0].collection_id)
+        view.categories.setCurrentRow(1)
+        self.assertEqual(view.categories.currentItem().text(), "Unfiled")
+        self.assertEqual(view.library.count(), 1)
+        self.assertFalse(view.rename_collection_button.isEnabled())
+
+    def test_collection_validation_and_stale_moves(self):
+        group = create_document_collection(self.db, "Course")
+        for name in ("   ", "ALL", "unfiled", "course"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                create_document_collection(self.db, name)
+        doc = import_pdf(self.db, self.source, collection_id=group)
+        move_document(self.db, doc, None)
+        self.assertIsNone(list_documents(self.db)[0].collection_id)
+        move_document(self.db, doc, group)
+        self.assertEqual(list_documents(self.db)[0].collection_id, group)
+        mark_document_for_removal(self.db, doc)
+        self.assertEqual(document_folders(self.db), [(None, "All", 0), (0, "Unfiled", 0), (group, "Course", 0)])
+        with self.assertRaises(StorageError):
+            move_document(self.db, doc, None)
+        retry_removal(self.db, doc)
+        replacement = import_pdf(self.db, self.source)
+        self.assertEqual(replacement.id, doc.id)
+        with self.assertRaises(StorageError):
+            move_document(self.db, doc, group)
+        self.assertEqual(list_documents(self.db), [replacement])
+
+    def test_scroll_to_folder_and_open_with_search_cleared(self):
+        groups = [create_document_collection(self.db, f"Class {n}") for n in range(8)]
+        doc = import_pdf(self.db, self.source, collection_id=groups[-1])
+        window, view = self.open_library()
+        view.search.setText("No match")
+        window.navigation_buttons.button(0).click()
+        window.resize(680, 450)
+        self.app.processEvents()
+        strip = window.desk.folder_strip
+        self.assertGreater(strip.horizontalScrollBar().maximum(), 0)
+        self.assertEqual(strip.verticalScrollBar().maximum(), 0)
+        self.assertEqual(strip.folders[groups[0]].count, 0)
+        strip.ensureWidgetVisible(strip.folders[groups[-1]])
+        self.assertGreater(strip.horizontalScrollBar().value(), 0)
+        strip.folders[groups[-1]].click()
+        self.assertEqual(view.collection_key, groups[-1])
+        self.assertEqual(view.search.text(), "")
+        self.assertEqual(view.library.count(), 1)
+        self.assertEqual(view.library.item(0).data(Qt.ItemDataRole.UserRole), doc)
+        view.context_menu(doc).actions()[1].menu().actions()[0].trigger()
+        self.assertEqual(view.library.count(), 0)
+        window.navigation_buttons.button(0).click()
+        self.assertEqual(strip.folders[groups[-1]].count, 0)
+        strip.folders[0].click()
+        self.assertEqual(view.library.count(), 1)
+        self.assertEqual(view.collection_key, 0)
+        self.assertEqual(document_folders(initialize_storage(self.db.parent)), document_folders(self.db))
 
     def test_window_import_navigation_filter_and_confirmed_removal(self) -> None:
         window, view = self.open_library()
@@ -406,8 +494,10 @@ class DocumentTests(unittest.TestCase):
         view.back_button.click()
         self.assertIsNone(view.reader.document())
         with patch.object(QInputDialog, "getText", return_value=("Course", True)):
-            view.context_menu(list_documents(self.db)[0]).actions()[1].trigger()
-        view.categories.setCurrentRow(1)
+            view.new_collection_button.click()
+        view.categories.setCurrentRow(0)
+        view.context_menu(list_documents(self.db)[0]).actions()[1].menu().actions()[1].trigger()
+        view.categories.setCurrentRow(2)
         self.assertEqual(view.categories.currentItem().text(), "Course")
         self.assertEqual(view.library.count(), 1)
         with patch.object(QInputDialog, "getText", return_value=("New title", True)):
@@ -423,7 +513,7 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertTrue(self.source.is_file())
         window.navigation_buttons.button(0).click()
-        self.assertEqual(window.desk.document_folder.count, 0)
+        self.assertEqual(window.desk.folder_strip.folders[None].count, 0)
 
     def test_queued_selection_cannot_reopen_reader_after_navigation(self) -> None:
         document = import_pdf(self.db, self.source)
@@ -469,14 +559,14 @@ class DocumentTests(unittest.TestCase):
         with patch("mydesk.document_previews._render") as render:
             window, view = self.open_library()
             window.navigation_buttons.button(0).click()
-            window.desk.document_folder.refresh()
+            window.desk.folder_strip.refresh()
             self.app.processEvents()
             render.assert_not_called()
-            self.assertEqual(window.desk.document_folder.text(), "Documents (10)")
-        window.desk.document_folder.click()
+            self.assertEqual(window.desk.folder_strip.folders[None].text(), "All (10)")
+        window.desk.folder_strip.folders[None].click()
         view.search.setText("STUDY")
         self.assertEqual(view.library.count(), 2)
-        view.categories.setCurrentRow(1)
+        view.categories.setCurrentRow(2)
         self.assertEqual(view.categories.currentItem().text(), "All (category)")
         self.assertEqual(view.library.count(), 1)
         self.assertEqual(view.library.item(0).data(Qt.ItemDataRole.UserRole).id, second.id)
@@ -487,7 +577,7 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(view.library.count(), 1)
         self.assertEqual(view.library.item(0).text(), second.title)
         self.assertIsNone(view.reader.document())
-        view.categories.setCurrentRow(2)
+        view.categories.setCurrentRow(3)
         view.search.setText("lecture")
         window.resize(680, 450)
         self.app.processEvents()
@@ -544,7 +634,7 @@ class DocumentTests(unittest.TestCase):
                 self.assertTrue(list_documents(self.db)[0].pending_delete)
                 self.assertEqual(view.context_menu(list_documents(self.db)[0]).actions()[0].text(), "Retry removal")
                 window.navigation_buttons.button(0).click()
-                self.assertEqual(window.desk.document_folder.count, 0)
+                self.assertEqual(window.desk.folder_strip.folders[None].count, 0)
             finally:
                 release.set()
             self.wait_until(lambda: not list_documents(self.db))

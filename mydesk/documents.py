@@ -1,7 +1,7 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QPointF, QRectF, QSignalBlocker, QSize, Qt
+from PySide6.QtCore import QFile, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPen, QShortcut
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
@@ -36,6 +36,11 @@ from .document_previews import PREVIEW_KEY, DocumentPreviews
 from .storage import (
     Document,
     StorageError,
+    create_document_collection,
+    delete_document_collection,
+    document_folders,
+    move_document,
+    rename_document_collection,
     list_documents,
     mark_document_for_removal,
     update_document,
@@ -80,10 +85,13 @@ class DocumentCover(QStyledItemDelegate):
 
 
 class DocumentView(QWidget):
+    folders_changed = Signal()
+
     def __init__(self, database_path: Path) -> None:
         super().__init__()
         self.database_path = database_path
         self._documents: list[Document] = []
+        self.groups = []
         self._pdf: QPdfDocument | None = None
         self._device: QFile | None = None
 
@@ -102,12 +110,22 @@ class DocumentView(QWidget):
         layout = QHBoxLayout(page)
         layout.setSpacing(16)
         side = QVBoxLayout()
-        side.addWidget(QLabel("Categories"))
+        side.addWidget(QLabel("Collections"))
         self.categories = WorkspaceList()
-        self.categories.setAccessibleName("Document categories")
+        self.categories.setAccessibleName("Document collections")
         self.categories.setFixedWidth(155)
         self.categories.currentItemChanged.connect(self._filter)
         side.addWidget(self.categories)
+        self.new_collection_button = QPushButton("New collection")
+        self.new_collection_button.clicked.connect(self._change_collection)
+        self.rename_collection_button = QPushButton("Rename")
+        self.rename_collection_button.clicked.connect(lambda: self._change_collection(rename=True))
+        self.delete_collection_button = QPushButton("Delete")
+        self.delete_collection_button.setProperty("role", "danger")
+        self.delete_collection_button.clicked.connect(self._delete_collection)
+        side.addWidget(self.new_collection_button)
+        side.addWidget(self.rename_collection_button)
+        side.addWidget(self.delete_collection_button)
         layout.addLayout(side)
 
         self.search = QLineEdit()
@@ -208,30 +226,40 @@ class DocumentView(QWidget):
         if errors:
             QMessageBox.warning(self, "Document recovery pending", "\n\n".join(errors))
 
+    @property
+    def collection_key(self) -> int | None:
+        item = self.categories.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def open_collection(self, key: int | None) -> None:
+        self.search.clear()
+        self._select_collection(key)
+
+    def _select_collection(self, key: int | None) -> None:
+        for row in range(self.categories.count()):
+            if self.categories.item(row).data(Qt.ItemDataRole.UserRole) == key:
+                self.categories.setCurrentRow(row)
+                return
+        self.categories.setCurrentRow(0)
+
     def refresh(self, selected: Document | None = None) -> None:
         try:
             self._documents = list_documents(self.database_path)
+            self.groups = document_folders(self.database_path)
         except StorageError as error:
             QMessageBox.warning(self, "Could not load documents", str(error))
             return
-        category = self.categories.currentItem()
-        name = category.data(Qt.ItemDataRole.UserRole) if category else None
-        if selected and name is not None:
-            name = selected.category
+        key = self.collection_key
         if selected:
             self.search.clear()
         with QSignalBlocker(self.categories):
             self.categories.clear()
-            self.categories.addItem("All")
-            row = 0
-            for value in sorted({doc.category for doc in self._documents}, key=str.casefold):
-                item = QListWidgetItem("All (category)" if value == "All" else value)
-                item.setData(Qt.ItemDataRole.UserRole, value)
-                item.setToolTip(escape(value))
+            for group, name, count in self.groups:
+                item = QListWidgetItem(name)
+                item.setData(Qt.ItemDataRole.UserRole, group)
+                item.setToolTip(escape(f"{name} · {count} active documents"))
                 self.categories.addItem(item)
-                if name == value:
-                    row = self.categories.count() - 1
-            self.categories.setCurrentRow(row)
+            self._select_collection(key)
         self._filter()
         if selected:
             for row in range(self.library.count()):
@@ -240,22 +268,69 @@ class DocumentView(QWidget):
                     self.library.setCurrentItem(item)
                     self.library.scrollToItem(item)
                     break
+        self.folders_changed.emit()
+
+    def _change_collection(self, *, rename: bool = False) -> None:
+        key = self.collection_key
+        title = "Rename collection" if rename else "New collection"
+        current = self.categories.currentItem().text() if rename else ""
+        name, accepted = QInputDialog.getText(self, title, "Collection name", text=current)
+        if not accepted:
+            return
+        try:
+            if rename:
+                rename_document_collection(self.database_path, key, name)
+            else:
+                key = create_document_collection(self.database_path, name)
+        except (StorageError, ValueError) as error:
+            QMessageBox.warning(self, title, str(error))
+            return
+        self.refresh()
+        self.open_collection(key)
+
+    def _delete_collection(self) -> None:
+        key = self.collection_key
+        if not key:
+            return
+        name = self.categories.currentItem().text()
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(
+            self, "Delete collection", f'Delete "{name}"? Its documents will remain in All and Unfiled.',
+            buttons.Yes | buttons.Cancel, buttons.Cancel,
+        ) != buttons.Yes:
+            return
+        try:
+            delete_document_collection(self.database_path, key)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not delete collection", str(error))
+            return
+        self.refresh()
+        self.open_collection(None)
+
+    def _move(self, document: Document, key: int | None) -> None:
+        try:
+            move_document(self.database_path, document, key)
+        except StorageError as error:
+            QMessageBox.warning(self, "Could not move document", str(error))
+            return
+        self.refresh()
 
     def _filter(self) -> None:
-        current = self.categories.currentItem()
-        category = current.data(Qt.ItemDataRole.UserRole) if current else None
+        key = self.collection_key
+        self.rename_collection_button.setEnabled(bool(key))
+        self.delete_collection_button.setEnabled(bool(key))
         query = self.search.text().strip().casefold()
         self.status.clear()
         self.status.hide()
         self.library.clear()
         for document in self._documents:
-            if category is not None and document.category != category:
+            if key is not None and (document.collection_id or 0) != key:
                 continue
             if query not in document.title.casefold():
                 continue
             item = QListWidgetItem(document.title)
             item.setData(Qt.ItemDataRole.UserRole, document)
-            item.setToolTip(escape(f"{document.title}\n{document.category}"))
+            item.setToolTip(escape(f"{document.title}\n{document.category if document.collection_id else 'Unfiled'}"))
             if document.pending_delete:
                 item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, "Removal pending")
             self.library.addItem(item)
@@ -280,8 +355,15 @@ class DocumentView(QWidget):
         if document.pending_delete:
             menu.addAction("Retry removal", lambda: self._remove(document))
         else:
-            menu.addAction("Rename", lambda: self._edit_metadata(document, "title"))
-            menu.addAction("Change category", lambda: self._edit_metadata(document, "category"))
+            menu.addAction("Rename", lambda: self._rename_document(document))
+            move = menu.addMenu("Move to collection")
+            for key, name, _ in self.groups:
+                if key is None:
+                    continue
+                label = name.replace("&", "&&") if key else "No collection"
+                action = move.addAction(label)
+                action.setEnabled((key or None) != document.collection_id)
+                action.triggered.connect(lambda checked=False, group=key: self._move(document, group or None))
             menu.addSeparator()
             menu.addAction("Remove", lambda: self._remove(document))
         return menu
@@ -388,7 +470,9 @@ class DocumentView(QWidget):
         password = ""
         while True:
             try:
-                document = import_pdf(self.database_path, Path(filename), password)
+                document = import_pdf(
+                    self.database_path, Path(filename), password, collection_id=self.collection_key or None
+                )
             except PasswordRequired as error:
                 password = self._password(str(error))
                 if password is None:
@@ -401,15 +485,14 @@ class DocumentView(QWidget):
                 self.refresh(document)
                 return
 
-    def _edit_metadata(self, document: Document, field: str) -> None:
-        current = document.title if field == "title" else document.category
+    def _rename_document(self, document: Document) -> None:
         value, accepted = QInputDialog.getText(
-            self, "Edit document", f"Document {field}", text=current
+            self, "Edit document", "Document title", text=document.title
         )
         if not accepted:
             return
         try:
-            update_document(self.database_path, document, **{field: value.strip()})
+            update_document(self.database_path, document, title=value.strip())
         except (StorageError, ValueError) as error:
             QMessageBox.warning(self, "Could not update document", str(error))
             return

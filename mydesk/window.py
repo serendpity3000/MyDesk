@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from PySide6.QtGui import QCloseEvent, QColor, QFont, QPalette
+from PySide6.QtGui import QCloseEvent, QColor, QPalette
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -33,7 +33,6 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         central.setObjectName("workspace")
-        central.setFont(QFont("Segoe UI", 10))
         palette = central.palette()
         palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#5e6963"))
         central.setPalette(palette)
@@ -48,7 +47,7 @@ class MainWindow(QMainWindow):
         self.navigation_buttons = QButtonGroup(self)
 
         self.pages = QStackedWidget()
-        self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos, self._open_notebook)
+        self.desk = Desk(MODULE_TITLES, self._show_page, database_path, self._open_memos, self._open_notebook, self._open_collection)
         self.pages.addWidget(self.desk)
         self.memo_view = MemoView(database_path, central)
         self.desk.memo_corner.removed.connect(self.memo_view.refresh)
@@ -57,6 +56,7 @@ class MainWindow(QMainWindow):
         self.notebook_view = NotebookView(database_path)
         self.pages.addWidget(self.notebook_view)
         self.document_view = DocumentView(database_path)
+        self.document_view.folders_changed.connect(self.desk.folder_strip.refresh)
         self.pages.addWidget(self.document_view)
         self.focus_view = FocusView()
         self.pages.addWidget(self.focus_view)
@@ -110,6 +110,10 @@ class MainWindow(QMainWindow):
         if notebook_id is not None:
             self.notebook_view.open_notebook(notebook_id)
 
+    def _open_collection(self, key: int | None) -> None:
+        self._show_page(3)
+        self.document_view.open_collection(key)
+
     def _can_leave_page(self) -> bool:
         current = self.pages.currentWidget()
         if current is self.memo_view:
@@ -134,7 +138,7 @@ class MainWindow(QMainWindow):
         if target_page is self.desk:
             self.desk.memo_corner.refresh()
             self.desk.notebook_stack.refresh()
-            self.desk.document_folder.refresh()
+            self.desk.folder_strip.refresh()
         if current_page is not target_page:
             if current_page is self.document_view:
                 self.document_view.close_reader()

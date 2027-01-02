@@ -11,6 +11,7 @@ from PySide6.QtCore import QFile, QIODevice
 from PySide6.QtPdf import QPdfDocument
 
 from .storage import (
+    DOCUMENT_QUERY,
     Document,
     StorageError,
     add_document,
@@ -129,7 +130,7 @@ def _recover_import(
     token, identity = _read_marker(marker)
     relative_path = f"documents/{token}.pdf"
     committed = connection.execute(
-        "SELECT id, title, category, relative_path, pending_delete FROM documents WHERE relative_path = ?",
+        DOCUMENT_QUERY + " WHERE d.relative_path = ?",
         (relative_path,),
     ).fetchone()
     temporary = marker.with_suffix(".part")
@@ -153,7 +154,9 @@ def _recover_import(
     return Document(*committed) if committed else None
 
 
-def import_pdf(database_path: Path, source: Path, password: str = "") -> Document:
+def import_pdf(
+    database_path: Path, source: Path, password: str = "", *, collection_id: int | None = None
+) -> Document:
     directory = _managed_directory(database_path)
     if source.suffix.lower() != ".pdf":
         raise StorageError("Choose a PDF file with a .pdf extension.")
@@ -187,7 +190,7 @@ def import_pdf(database_path: Path, source: Path, password: str = "") -> Documen
                 renamed = True
             except OSError as error:
                 raise StorageError(f"Could not save the managed PDF.\n\n{error}") from error
-            document = add_document(connection, source.stem.strip() or source.name, relative_path)
+            document = add_document(connection, source.stem.strip() or source.name, relative_path, collection_id)
     except StorageError as error:
         if marked:
             # A failed commit can have an uncertain outcome. Recheck under a fresh lock.

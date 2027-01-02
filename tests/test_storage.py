@@ -26,10 +26,11 @@ class StorageInitializationTests(unittest.TestCase):
             "notebooks": ["id", "title", "body", "cover_color", "content_format", "collection_id", "last_opened_order"],
             "notebook_collections": ["id", "name"],
             "notebook_images": ["notebook_id", "image_id", "media_type", "data"],
-            "documents": ["id", "title", "category", "relative_path", "pending_delete"],
+            "document_collections": ["id", "name"],
+            "documents": ["id", "title", "category", "relative_path", "pending_delete", "collection_id"],
         }
         with closing(sqlite3.connect(self.database_path)) as database:
-            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
             self.assertEqual(database.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
             memo_schema = database.execute("SELECT sql FROM sqlite_schema WHERE name = 'memos'")
             self.assertIn("AUTOINCREMENT", memo_schema.fetchone()[0])
@@ -128,9 +129,9 @@ class StorageInitializationTests(unittest.TestCase):
                 database.execute(storage.MEMOS_V4_SCHEMA)
             else:
                 database.execute(storage.MEMOS_V2_SCHEMA)
-            if version == 9:
+            if version >= 9:
                 database.execute(storage.COLLECTIONS_SCHEMA)
-                database.execute(storage.NOTEBOOKS_V9_SCHEMA)
+                database.execute(storage.NOTEBOOKS_SCHEMA if version == 10 else storage.NOTEBOOKS_V9_SCHEMA)
                 database.execute(storage.NOTEBOOK_IMAGES_SCHEMA)
             elif version == 8:
                 database.execute(storage.NOTEBOOKS_V8_SCHEMA)
@@ -178,9 +179,11 @@ class StorageInitializationTests(unittest.TestCase):
                                  ('<p>Saved body</p><img src="mydesk-image:' + 'a' * 32 + '">',))
                 database.execute("INSERT INTO notebook_images VALUES (7, ?, 'image/png', ?)",
                                  ("a" * 32, b"preserved blob"))
-            if version == 9:
+            if version >= 9:
                 database.execute("INSERT INTO notebook_collections VALUES (5, 'Research')")
                 database.execute("UPDATE notebooks SET collection_id = 5 WHERE id = 7")
+            if version == 10:
+                database.execute("UPDATE notebooks SET last_opened_order = 17 WHERE id = 7")
             database.execute(f"PRAGMA user_version = {version}")
 
     def _snapshot(self, path: Path) -> tuple[int, list[str]]:
@@ -223,7 +226,34 @@ class StorageInitializationTests(unittest.TestCase):
     def test_v9_upgrade_preserves_records_and_runs_once(self) -> None:
         self._check_upgrade(9)
 
-    def test_v7_plain_text_survives_v10_byte_for_byte(self) -> None:
+    def test_v10_upgrade_preserves_records_and_runs_once(self) -> None:
+        self._check_upgrade(10)
+
+    def test_v10_preserves_distinct_categories_and_managed_pdf_bytes(self):
+        self._create_legacy_database(10)
+        categories = ["All", "All (category)", "Unfiled", "Class", "class", "Uncategorized"]
+        files = self.data_directory / "documents"
+        files.mkdir()
+        with closing(sqlite3.connect(self.database_path)) as db, db:
+            for number, category in enumerate(categories, start=10):
+                path = files / f"{number:032x}.pdf"
+                path.write_bytes(f"PDF {number}".encode())
+                db.execute("INSERT INTO documents (id, title, category, relative_path) VALUES (?, ?, ?, ?)",
+                           (number, "Notes", category, "documents/" + path.name))
+        before = {p.name: p.read_bytes() for p in files.iterdir()}
+        initialize_storage(self.data_directory, allow_upgrade=True)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in files.iterdir()})
+        with closing(sqlite3.connect(self.database_path)) as db:
+            rows = db.execute("SELECT category, collection_id FROM documents WHERE id >= 10 ORDER BY id").fetchall()
+            self.assertEqual([row[0] for row in rows], categories)
+            self.assertEqual(len({row[1] for row in rows}), len(categories))
+            self.assertIsNone(rows[-1][1])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("SELECT pending_delete, collection_id FROM documents WHERE id = 8").fetchone(),
+                             (1, rows[3][1]))
+        self.assertEqual(storage.document_folders(self.database_path)[0], (None, "All", 6))
+
+    def test_v7_plain_text_survives_v11_byte_for_byte(self) -> None:
         self._create_legacy_database(7)
         body = "  <b>读书 & 日本語</b>\r\n\r\nA\u00a0B\n"
         with closing(sqlite3.connect(self.database_path)) as db, db:
@@ -263,7 +293,7 @@ class StorageInitializationTests(unittest.TestCase):
         self.assertTrue(backups[0].name.startswith(f"mydesk-v{source_version}-"))
         self.assertEqual(self._snapshot(backups[0]), original)
         version, upgraded = self._snapshot(self.database_path)
-        self.assertEqual(version, 10)
+        self.assertEqual(version, 11)
         # Compare the original memo fields separately from the new metadata.
         with closing(sqlite3.connect(self.database_path)) as database:
             self.assertEqual(database.execute(
@@ -280,14 +310,19 @@ class StorageInitializationTests(unittest.TestCase):
             ).fetchall(), [
                 (7, "Notes", '<p>Saved body</p><img src="mydesk-image:' + 'a' * 32 + '">' if source_version >= 8
                  else "Saved body", "#123ABC" if source_version >= 7 else "#48776F",
-                 "html" if source_version >= 8 else "plain", 5 if source_version == 9 else None, None),
+                 "html" if source_version >= 8 else "plain", 5 if source_version >= 9 else None, 17 if source_version == 10 else None),
                 (15, "Empty", "", "#48776F", "plain", None, None),
             ])
-            groups = [(5, "Research")] if source_version == 9 else []
+            groups = [(5, "Research")] if source_version >= 9 else []
             self.assertEqual(database.execute("SELECT * FROM notebook_collections").fetchall(), groups)
             images = [(7, "a" * 32, "image/png", b"preserved blob")] if source_version >= 8 else []
             self.assertEqual(database.execute("SELECT * FROM notebook_images").fetchall(), images)
-        rebuilt = ("CREATE TABLE notebooks ", 'INSERT INTO "notebooks" ')
+            self.assertEqual(database.execute(
+                "SELECT d.id, d.title, d.category, d.relative_path, d.pending_delete, c.name "
+                "FROM documents d JOIN document_collections c ON c.id = d.collection_id"
+            ).fetchall(), [(8, "PDF", "Class", "documents/a.pdf", 1, "Class")])
+        rebuilt = ("CREATE TABLE notebooks ", 'INSERT INTO "notebooks" ', "CREATE TABLE documents ",
+                   'INSERT INTO "documents" ', "CREATE TABLE document_collections ", 'INSERT INTO "document_collections" ')
         if source_version < 9:
             rebuilt += ("CREATE TABLE notebook_collections ",)
         if source_version < 8:
@@ -325,6 +360,9 @@ class StorageInitializationTests(unittest.TestCase):
 
     def test_open_order_failure_rolls_back_every_upgrade_path(self) -> None:
         self._check_rollback("_add_open_order", range(1, 10))
+
+    def test_document_collection_failure_rolls_back_every_upgrade_path(self) -> None:
+        self._check_rollback("_add_document_collections", range(1, 11))
 
     def _check_rollback(self, step: str, versions: range) -> None:
         for version in versions:
